@@ -1,13 +1,14 @@
+import tempfile
 import unittest
-from moto import mock_s3
 
 import boto3
-import tempfile
+from moto import mock_aws
 
 import stow
 from stow.managers.amazon import Amazon
 
-@mock_s3
+
+@mock_aws
 class Test_ProgressCallback(unittest.TestCase):
 
     def setUp(self):

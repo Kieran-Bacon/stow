@@ -2,14 +2,12 @@ __version__ = "1.3.0"
 
 import os
 
-from .types import TimestampAble, TimestampLike, StrOrPathLike
-from .artefacts import Artefact, File, Directory, ArtefactType, ArtefactOrPathLike
-from .types import HashingAlgorithm
+from . import callbacks, exceptions
+from .artefacts import Artefact, ArtefactOrPathLike, ArtefactType, Directory, File
 from .manager import Manager
 from .storage_classes import StorageClass
+from .types import HashingAlgorithm, StrOrPathLike, TimestampAble, TimestampLike
 from .worker_config import WorkerPoolConfig
-from . import callbacks
-from . import exceptions
 
 # Expose the util functions
 

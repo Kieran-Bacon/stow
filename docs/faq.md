@@ -8,7 +8,7 @@
 >>> import stow
 >>> import pickle
 >>>
->>> s3 = stow.connect(manager='s3', bucket='example-bucket')
+>>> s3 = stow.connect(manager_name='s3', bucket='example-bucket')
 >>> file = s3['/file1.txt']
 >>>
 >>> ds3 = pickle.loads(pickle.dumps(s3))
@@ -47,4 +47,3 @@ result = pool.map(lambda x: x.content, manager.ls())
 
 assertEqual(set(x.content for x in manager.ls()), set(result))
 ```
-

@@ -1,7 +1,7 @@
 from typing import Callable, Dict, Union
 
 from ..types import StrOrPathLike
-from .artefacts import Artefact, File, Directory
+from .artefacts import Directory, File
 
 ArtefactType = Union[File, Directory]
 ArtefactOrStr = Union[ArtefactType, str]

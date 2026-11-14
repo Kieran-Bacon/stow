@@ -247,7 +247,7 @@ That being said, updates, overwrites, copies, and move operations will update th
 `Managers` do not expect to process protocols and path params when they are being used directly. `Managers` will internally use the unix style path standard for displaying and creating `Artefacts` paths. This means that a valid path is valid for all `Managers`.
 
 ```python
->>> manager = stow.connect(manager='s3', bucket='example-bucket')
+>>> manager = stow.connect(manager_name='s3', bucket='example-bucket')
 >>> manager['/directory/file1.txt']
 <stow.File: /directory/file1.txt modified(2021-04-07 18:14:11.473302+00:00) size(0 bytes)>
 >>> stow.artefact('s3://example-bucket/directory/file1.txt')
@@ -268,8 +268,8 @@ def managerAgnosticMethod(manager: stow.Manager):
         # do more stuff..
 
 
-s3 = stow.connect(manager='s3', bucket='example-bucket')
-ssh = stow.connect(manager='ssh', host='ec2....', username='ubuntu', ...)
+s3 = stow.connect(manager_name='s3', bucket='example-bucket')
+ssh = stow.connect(manager_name='ssh', host='ec2....', username='ubuntu', ...)
 
 managerAgnosticMethod(s3)
 managerAgnosticMethod(ssh)

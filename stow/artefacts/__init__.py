@@ -1,2 +1,2 @@
-from .artefacts import Artefact, File, Directory, PartialArtefact
+from .artefacts import Artefact, Directory, File, PartialArtefact
 from .types import *

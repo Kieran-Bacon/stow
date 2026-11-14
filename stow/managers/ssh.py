@@ -1,21 +1,24 @@
+from __future__ import annotations
+
+import datetime
+import io
+import os
+import stat
+import typing
+import urllib.parse
+from functools import wraps
+
 import paramiko.client
 import paramiko.sftp_client
 import paramiko.ssh_exception
 
-import os
-import io
-import stat
-import typing
-import datetime
-import urllib.parse
-from functools import wraps
-
-from ..artefacts import Artefact, File, Directory
-from ..manager import RemoteManager
 from .. import exceptions
+from ..artefacts import Artefact, Directory, File
+from ..manager import RemoteManager
+
 
 def _ensureConnection(function: typing.Callable) -> typing.Callable:
-    """ Instance method decorator to ensure that a sftp connection exists for manager calls. In the event that it
+    """Instance method decorator to ensure that a sftp connection exists for manager calls. In the event that it
     has timed out, a new connection will be attempted.
 
     Args:
@@ -41,8 +44,9 @@ def _ensureConnection(function: typing.Callable) -> typing.Callable:
 
     return connect
 
+
 class SSH(RemoteManager):
-    """ Manage a filesystem hosted on a remote machine using the SSH protocol
+    """Manage a filesystem hosted on a remote machine using the SSH protocol
 
     Args:
         hostname: The hostname of the computer to manage
@@ -59,8 +63,10 @@ class SSH(RemoteManager):
     BASE_CONFIGS = [
         x
         for x in [
-            os.path.expanduser(os.path.join('~', '.ssh', 'config')),
-            os.path.expandvars(os.path.join("$ProgramData", 'ssh', 'ssh_config')) if os.name == 'nt' else "/etc/ssh/ssh_config"
+            os.path.expanduser(os.path.join("~", ".ssh", "config")),
+            os.path.expandvars(os.path.join("$ProgramData", "ssh", "ssh_config"))
+            if os.name == "nt"
+            else "/etc/ssh/ssh_config",
         ]
         if os.path.exists(x)
     ]
@@ -68,16 +74,16 @@ class SSH(RemoteManager):
     def __init__(
         self,
         hostname: str,
-        root: str = None,
+        root: str | None = None,
         port: int = 22,
-        username: str = None,
-        password: str = None,
-        privateKey: str = None,
-        privateKeyFilePath: str = None,
+        username: str | None = None,
+        password: str | None = None,
+        privateKey: str | None = None,
+        privateKeyFilePath: str | None = None,
         autoAddMissingHost: bool = True,
         timeout: float = 30,
-        sshConfigs: typing.Iterable[str] = None
-        ):
+        sshConfigs: typing.Iterable[str] | None = None,
+    ):
         super().__init__()
 
         # Define the ssh and sftp client objects
@@ -90,9 +96,8 @@ class SSH(RemoteManager):
             self._sshClient.set_missing_host_key_policy(paramiko.AutoAddPolicy())
 
         # Load in the configuration files and check for the hostname
-        self._sshConfigs = (sshConfigs or [])
+        self._sshConfigs = sshConfigs or []
         for path in self._sshConfigs + self.BASE_CONFIGS:
-
             sshConfig = paramiko.SSHConfig()
             sshConfig.parse(open(path))
 
@@ -104,12 +109,14 @@ class SSH(RemoteManager):
                     config = sshConfig.lookup(configHostname)
 
                     # Fetch the configuration values if they haven't been overwritten by the interface
-                    hostname = config['hostname']
-                    port = (port or config.get('port'))
-                    username = (username or config.get('user'))
-                    password = (password or config.get('password'))
-                    privateKeyFilePath = (privateKeyFilePath or config.get('identityfile', [None])[0])
-                    timeout = (timeout or config.get('timeout'))
+                    hostname = config["hostname"]
+                    port = port or config.get("port")
+                    username = username or config.get("user")
+                    password = password or config.get("password")
+                    privateKeyFilePath = (
+                        privateKeyFilePath or config.get("identityfile", [None])[0]
+                    )
+                    timeout = timeout or config.get("timeout")
 
         # Save connection information
         self._hostname = hostname
@@ -123,7 +130,7 @@ class SSH(RemoteManager):
 
         # Save remote parameters
         self._root = root  # Root address for the user
-        self._home = f'/home/{username}'
+        self._home = f"/home/{username}"
 
         # Assuming that manager is initialised jit for operation - open connection
         self._connect()
@@ -137,7 +144,7 @@ class SSH(RemoteManager):
             password=self._password,
             pkey=self._privateKey,
             key_filename=self._privateKeyFilePath,
-            timeout=self._timeout
+            timeout=self._timeout,
         )
 
         self._ftpClient = self._sshClient.open_sftp()
@@ -150,12 +157,12 @@ class SSH(RemoteManager):
         if self._root:
             # A root path has been set - everything must be done relative to this path
 
-            if managerPath == '/':
+            if managerPath == "/":
                 # Root path has been selected
                 return self._root
 
             # Join the path onto root
-            return self.join(self._root, managerPath, joinAbsolutes=True, separator='/')
+            return self.join(self._root, managerPath, joinAbsolutes=True, separator="/")
 
         else:
             # no root path given - interact with path like normal FS (assume cwd is home)
@@ -163,7 +170,7 @@ class SSH(RemoteManager):
                 return managerPath
 
             else:
-                return self.join(self._home, managerPath, separator='/')
+                return self.join(self._home, managerPath, separator="/")
 
     def _statsToArtefact(self, artefactStat, artefactPath):
 
@@ -171,15 +178,16 @@ class SSH(RemoteManager):
         isDirectory = stat.S_ISDIR(artefactStat.st_mode)
 
         # Modified time
-        modifiedTime = datetime.datetime.fromtimestamp(artefactStat.st_mtime, tz=datetime.timezone.utc)
-        accessedTime = datetime.datetime.fromtimestamp(artefactStat.st_atime, tz=datetime.timezone.utc)
+        modifiedTime = datetime.datetime.fromtimestamp(
+            artefactStat.st_mtime, tz=datetime.timezone.utc
+        )
+        accessedTime = datetime.datetime.fromtimestamp(
+            artefactStat.st_atime, tz=datetime.timezone.utc
+        )
 
         if isDirectory:
             return Directory(
-                self,
-                artefactPath,
-                modifiedTime=modifiedTime,
-                accessedTime=accessedTime
+                self, artefactPath, modifiedTime=modifiedTime, accessedTime=accessedTime
             )
 
         else:
@@ -188,12 +196,12 @@ class SSH(RemoteManager):
                 artefactPath,
                 size=artefactStat.st_size,
                 modifiedTime=modifiedTime,
-                accessedTime=accessedTime
+                accessedTime=accessedTime,
             )
 
     @_ensureConnection
-    def _identifyPath(self, managerPath: str) -> typing.Union[str, Artefact]:
-        """ Given a manager relative path, identify what object (if any) is at that location and store its information
+    def _identifyPath(self, managerPath: str) -> str | Artefact:
+        """Given a manager relative path, identify what object (if any) is at that location and store its information
         as a result. Should call _addArtefact in the call stack for the returned item to ensure that things are updated
 
         Args:
@@ -213,7 +221,7 @@ class SSH(RemoteManager):
 
     @_ensureConnection
     def _ensureDestination(self, path: str) -> None:
-        """ Ensure that the path is a directory - if no artefact is found at location create it, and make any parent
+        """Ensure that the path is a directory - if no artefact is found at location create it, and make any parent
         directories that are needed for the path to be valid
 
         Args:
@@ -229,11 +237,13 @@ class SSH(RemoteManager):
 
                 # Artefact will need to be a directory
                 if not isinstance(artefact, Directory):
-                    raise exceptions.ArtefactTypeError(f'Cannot ensure directory path {path} as subpath {subpath} is a file')
+                    raise exceptions.ArtefactTypeError(
+                        f"Cannot ensure directory path {path} as subpath {subpath} is a file"
+                    )
 
                 # The path exists - make dir for the parts not yet created
                 for part in parts:
-                    subpath = self.join(subpath, part, separator='/')
+                    subpath = self.join(subpath, part, separator="/")
                     self._ftpClient.mkdir(subpath)
 
                 # All directories created
@@ -263,7 +273,6 @@ class SSH(RemoteManager):
                 # The item is a file - pull and place the file in the newly created directory
                 self._ftpClient.get(sourceFilepath, artefactDestinationPath)
 
-
     @_ensureConnection
     def _get(self, source: Artefact, destination: str):
 
@@ -276,7 +285,7 @@ class SSH(RemoteManager):
 
     @_ensureConnection
     def _getBytes(self, source: Artefact) -> bytes:
-        with self._ftpClient.open(self._abspath(source.path), 'rb') as handle:
+        with self._ftpClient.open(self._abspath(source.path), "rb") as handle:
             return handle.read()
 
     @_ensureConnection
@@ -285,41 +294,46 @@ class SSH(RemoteManager):
         destinationAbs = self._abspath(destination)
 
         if os.path.isdir(source):
-
             # Create the target location
             self._ensureDestination(destinationAbs)
 
             sourcePathLength = len(source) + 1
             for root, dirs, files in os.walk(source):
-
                 # Create the path of the destination
-                dRoot = self.join(destinationAbs, root[sourcePathLength:], separator='/')
+                dRoot = self.join(
+                    destinationAbs, root[sourcePathLength:], separator="/"
+                )
 
                 # Make the directory
                 for dirname in dirs:
-                    self._ftpClient.mkdir(self.join(dRoot, dirname, separator='/'))
+                    self._ftpClient.mkdir(self.join(dRoot, dirname, separator="/"))
 
                 # For each file at this point - construct their local absolute path and their relative remote path
                 for file in files:
                     self._ftpClient.put(
-                        os.path.join(root, file),
-                        self.join(dRoot, file, separator='/')
+                        os.path.join(root, file), self.join(dRoot, file, separator="/")
                     )
 
             # Return the empty directory object
-            return self._statsToArtefact(self._ftpClient.stat(destinationAbs), destination)
+            return self._statsToArtefact(
+                self._ftpClient.stat(destinationAbs), destination
+            )
 
         else:
             # Ensure the directory the file is meant to exist in and then put the file into the location
             self._ensureDestination(os.path.dirname(destinationAbs))
-            return self._statsToArtefact(self._ftpClient.put(source,destinationAbs), destination)
+            return self._statsToArtefact(
+                self._ftpClient.put(source, destinationAbs), destination
+            )
 
     @_ensureConnection
     def _putBytes(self, fileBytes: bytes, destination: str):
         absDestination = self._abspath(destination)
         self._ensureDestination(os.path.dirname(absDestination))
 
-        stats = self._ftpClient.putfo(io.BytesIO(fileBytes), absDestination, confirm=True)
+        stats = self._ftpClient.putfo(
+            io.BytesIO(fileBytes), absDestination, confirm=True
+        )
 
         return self._statsToArtefact(stats, destination)
 
@@ -329,26 +343,26 @@ class SSH(RemoteManager):
         destination = self._abspath(destination)
 
         if isinstance(source, Directory):
-            self._sshClient.exec_command(f'cp -R {sourcePath} {destination}')
+            self._sshClient.exec_command(f"cp -R {sourcePath} {destination}")
 
         else:
-            self._sshClient.exec_command(f'cp {sourcePath} {destination}')
+            self._sshClient.exec_command(f"cp {sourcePath} {destination}")
 
     @_ensureConnection
     def _mv(self, source: Artefact, destination: str):
         sourcePath = self._abspath(source.path)
         destination = self._abspath(destination)
 
-        self._sshClient.exec_command(f'mv {sourcePath} {destination}')
+        self._sshClient.exec_command(f"mv {sourcePath} {destination}")
 
     @_ensureConnection
     def _rm(self, artefact: Artefact):
         artefactPath = self._abspath(artefact.path)
         if isinstance(artefact, Directory):
-            self._sshClient.exec_command(f'rm -rf {artefactPath}')
+            self._sshClient.exec_command(f"rm -rf {artefactPath}")
 
         else:
-            self._sshClient.exec_command(f'rm -f {artefactPath}')
+            self._sshClient.exec_command(f"rm -f {artefactPath}")
 
     @_ensureConnection
     def _ls(self, managerPath: str):
@@ -356,10 +370,8 @@ class SSH(RemoteManager):
         absManagerPath = self._abspath(managerPath)
 
         for stats in self._ftpClient.listdir_attr(absManagerPath):
-
-            artefactPath = self.join(managerPath, stats.filename, separator='/')
+            artefactPath = self.join(managerPath, stats.filename, separator="/")
             yield self._statsToArtefact(stats, artefactPath)
-
 
     @classmethod
     def _signatureFromURL(cls, url: urllib.parse.ParseResult):
@@ -379,7 +391,7 @@ class SSH(RemoteManager):
             "sshConfigs": queryData.get("sshConfig"),
         }
 
-        return signature, (url.path or '/')
+        return signature, (url.path or "/")
 
     def toConfig(self):
 
@@ -393,5 +405,5 @@ class SSH(RemoteManager):
             "privateKeyFilePath": self._privateKeyFilePath,
             "autoAddMissingHost": self._autoAddMissingHost,
             "timeout": self._timeout,
-            "sshConfigs": self._sshConfigs
+            "sshConfigs": self._sshConfigs,
         }

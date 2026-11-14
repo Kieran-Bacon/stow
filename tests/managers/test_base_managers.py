@@ -1,12 +1,13 @@
+import io
 import unittest
 
-import io
 import boto3
-from moto import mock_s3
+from moto import mock_aws
 
 import stow
 from stow.manager.manager import Manager
 from stow.managers.amazon import Amazon
+
 
 class Test_BaseManager(unittest.TestCase):
 
@@ -21,7 +22,7 @@ class Test_BaseManager(unittest.TestCase):
 class Test_LocalManager(unittest.TestCase):
     pass
 
-@mock_s3
+@mock_aws
 class Test_RemoteManager(unittest.TestCase):
 
     def setUp(self):
@@ -42,9 +43,8 @@ class Test_RemoteManager(unittest.TestCase):
 
         s3 = Amazon('bucket_name')
 
-        with s3.localise('/file.txt') as abspath:
-            with open(abspath) as handle:
-                self.assertEqual(handle.read(), "here are some file bytes")
+        with s3.localise('/file.txt') as abspath, open(abspath) as handle:
+            self.assertEqual(handle.read(), "here are some file bytes")
 
     def test_localisation_without_context(self):
 

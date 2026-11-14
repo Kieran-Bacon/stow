@@ -1,17 +1,20 @@
-import os
+from __future__ import annotations
+
 import abc
+import logging
+import os
+import queue
 import typing
-from typing import Union, Optional, Tuple, Any, Callable
+from typing import Any, Callable
 
 import tqdm
 import tqdm.notebook
-import queue
 
-import logging
 log = logging.getLogger(__name__)
 
-class AbstractCallback(abc.ABC): # pragma: no cover
-    """ The base interface for callbacks to be passed to stow interface. Called by the manager when
+
+class AbstractCallback(abc.ABC):  # pragma: no cover
+    """The base interface for callbacks to be passed to stow interface. Called by the manager when
     transfer is occuring.
 
     Args:
@@ -20,61 +23,74 @@ class AbstractCallback(abc.ABC): # pragma: no cover
     """
 
     @abc.abstractmethod
-    def reviewing(self, count: int):
-        ...
+    def reviewing(self, count: int): ...
 
     @abc.abstractmethod
-    def reviewed(self, pathOrCount: Union[str, int]):
-        ...
+    def reviewed(self, pathOrCount: str | int): ...
 
     @abc.abstractmethod
-    def writing(self, count: int):
-        ...
+    def writing(self, count: int): ...
 
     @abc.abstractmethod
-    def written(self, pathOrCount: Union[str, int]):
-        ...
+    def written(self, pathOrCount: str | int): ...
 
     @abc.abstractmethod
-    def deleting(self, count: int):
-        ...
+    def deleting(self, count: int): ...
 
     @abc.abstractmethod
-    def deleted(self, pathOrCount: Union[str, int]):
-        ...
+    def deleted(self, pathOrCount: str | int): ...
 
     @abc.abstractmethod
-    def get_bytes_transfer(self, path: str, bytes: Optional[int] = None) -> Callable[[int], None]:
+    def get_bytes_transfer(
+        self, path: str, bytes: int | None = None
+    ) -> Callable[[int], None]:
         pass
 
+
 class NoneImplementedCallback(AbstractCallback):
-    def reviewing(self, count: int): return super().reviewing(count)
-    def reviewed(self, pathOrCount: Union[str,int]): return super().reviewed(pathOrCount)
-    def writing(self, count: int): return super().writing(count)
-    def written(self, pathOrCount: Union[str, int]): return super().written(pathOrCount)
-    def deleting(self, count: int): return super().deleting(count)
-    def deleted(self, pathOrCount: Union[str,int]):return super().deleted(pathOrCount)
-    def get_bytes_transfer(self, path: str, bytes: int): return super().get_bytes_transfer(path, bytes)
+    def reviewing(self, count: int):
+        return super().reviewing(count)
 
-class DefaultCallback(NoneImplementedCallback): # pragma: no cover
+    def reviewed(self, pathOrCount: str | int):
+        return super().reviewed(pathOrCount)
 
-    _target: Optional[AbstractCallback] = None
+    def writing(self, count: int):
+        return super().writing(count)
+
+    def written(self, pathOrCount: str | int):
+        return super().written(pathOrCount)
+
+    def deleting(self, count: int):
+        return super().deleting(count)
+
+    def deleted(self, pathOrCount: str | int):
+        return super().deleted(pathOrCount)
+
+    def get_bytes_transfer(self, path: str, bytes: int):
+        return super().get_bytes_transfer(path, bytes)
+
+
+class DefaultCallback(NoneImplementedCallback):  # pragma: no cover
+    _target: AbstractCallback | None = None
 
     @classmethod
     def become(cls, target: AbstractCallback):
         cls._target = target
 
     def __getattribute__(self, attr):
-        if attr == 'become':
+        if attr == "become":
             return super().__getattribute__(attr)
-        if attr == 'get_bytes_transfer':
-            return lambda *args, **kwargs: (lambda *args, **kwargs: None)
-        return getattr(super().__getattribute__('_target'), attr, lambda *args, **kwargs: None)
+        if attr == "get_bytes_transfer":
+            return lambda *args, **kwargs: lambda *args, **kwargs: None
+        return getattr(
+            super().__getattribute__("_target"), attr, lambda *args, **kwargs: None
+        )
 
 
 import weakref
-class ProgressCallback(AbstractCallback):
 
+
+class ProgressCallback(AbstractCallback):
     def __init__(self, notebook: bool = False, description_length: int = 50):
 
         self._description_length = description_length
@@ -87,7 +103,6 @@ class ProgressCallback(AbstractCallback):
         self._positionPool = queue.Queue()
         self._positionOffset = -1
         self._transferBars = {}
-
 
     def _getNextPositionOffset(self) -> int:
 
@@ -111,38 +126,44 @@ class ProgressCallback(AbstractCallback):
         directory, basename = os.path.split(path)
 
         if len(basename) > self._description_length:
-            return '.../' + basename[:self._description_length - 3] + '...'
+            return ".../" + basename[: self._description_length - 3] + "..."
 
         else:
-            return '...' + directory[-(self._description_length - 3 - len(basename)):] + '/' + basename
+            return (
+                "..."
+                + directory[-(self._description_length - 3 - len(basename)) :]
+                + "/"
+                + basename
+            )
 
-    def _updatePbar(self, pbar: tqdm.tqdm, pathOrCount: Union[str, int]):
+    def _updatePbar(self, pbar: tqdm.tqdm, pathOrCount: str | int):
         if isinstance(pathOrCount, int):
             pbar.update(pathOrCount)
         else:
-            pbar.desc = pbar.desc.split(' ')[0] + " " + self._pathToDisplayText(pathOrCount)
+            pbar.desc = (
+                pbar.desc.split(" ")[0] + " " + self._pathToDisplayText(pathOrCount)
+            )
             pbar.update()
         pbar.display()
-
 
     def _pbar(self, desc, total):
         return self._tqdm(
             desc=desc,
             total=total,
-            unit=' Artefacts',
+            unit=" Artefacts",
             leave=True,
             # position=sum(x is not None for x in (self._reviewingProgressBar, self._writingProgressBar, self._deletingProgressBar))
-            position=self._getNextPositionOffset()
+            position=self._getNextPositionOffset(),
         )
 
     def reviewing(self, count: int):
         if count:
             if self._reviewingProgressBar is None:
-                self._reviewingProgressBar = self._pbar('Reviewing', count)
+                self._reviewingProgressBar = self._pbar("Reviewing", count)
             else:
                 self._reviewingProgressBar.total += count
 
-    def reviewed(self, pathOrCount: Union[str, int]):
+    def reviewed(self, pathOrCount: str | int):
         if self._reviewingProgressBar:
             self._updatePbar(self._reviewingProgressBar, pathOrCount)
             self._reviewingProgressBar.display()
@@ -150,11 +171,11 @@ class ProgressCallback(AbstractCallback):
     def writing(self, count: int):
         if count:
             if self._writingProgressBar is None:
-                self._writingProgressBar = self._pbar('Writing', count)
+                self._writingProgressBar = self._pbar("Writing", count)
             else:
                 self._writingProgressBar.total += count
 
-    def written(self, pathOrCount: Union[str, int]):
+    def written(self, pathOrCount: str | int):
         if self._writingProgressBar:
             self._updatePbar(self._writingProgressBar, pathOrCount)
             self._writingProgressBar.display()
@@ -162,45 +183,44 @@ class ProgressCallback(AbstractCallback):
     def deleting(self, count: int):
         if count:
             if self._deletingProgressBar is None:
-                self._deletingProgressBar = self._pbar('Deleting', count)
+                self._deletingProgressBar = self._pbar("Deleting", count)
             else:
                 self._deletingProgressBar.total += count
 
-    def deleted(self, pathOrCount: Union[str, int]):
+    def deleted(self, pathOrCount: str | int):
         if self._deletingProgressBar:
             self._updatePbar(self._deletingProgressBar, pathOrCount)
             self._deletingProgressBar.display()
 
-
     @staticmethod
-    def sizeof_fmt(num, suffix="B") -> Tuple[float, int, str]:
+    def sizeof_fmt(num, suffix="B") -> tuple[float, int, str]:
         for i, unit in enumerate(("", "Ki", "Mi", "Gi", "Ti", "Pi", "Ei", "Zi", "Yi")):
             if abs(num) < 1024.0:
                 return 1024.0**i, num, unit + suffix
             num /= 1024.0
-        else:
-            raise RuntimeError('File size exceeds all of human data to this point - so probs a problem')
+        raise RuntimeError(
+            "File size exceeds all of human data to this point - so probs a problem"
+        )
 
-    def get_bytes_transfer(self, path, total_bytes_transfer: Optional[int] = None):
-        log.debug('Initialising transfer for path=%s', path)
+    def get_bytes_transfer(self, path, total_bytes_transfer: int | None = None):
+        log.debug("Initialising transfer for path=%s", path)
 
         if self._notebook:
             return lambda *args, **kwargs: None
 
         # divisor, total, unit = self.sizeof_fmt(total_bytes_transfer)
-        divisor = 1
         total = total_bytes_transfer
-        unit = 'bytes'
+        unit = "bytes"
 
         position = self._getNextPositionOffset()
 
         pbar = self._tqdm(
-            desc=f'Transfering {self._pathToDisplayText(path)}',
+            desc=f"Transfering {self._pathToDisplayText(path)}",
             total=total,
             unit=unit,
             # unit_scale=divisor,
             leave=True,
-            position=position
+            position=position,
         )
 
         transfer = pbar.update
@@ -214,15 +234,19 @@ class ProgressCallback(AbstractCallback):
         return transfer
 
     def close(self):
-        if self._reviewingProgressBar is not None: self._reviewingProgressBar.close()
-        if self._writingProgressBar is not None: self._writingProgressBar.close()
-        if self._deletingProgressBar is not None: self._deletingProgressBar.close()
+        if self._reviewingProgressBar is not None:
+            self._reviewingProgressBar.close()
+        if self._writingProgressBar is not None:
+            self._writingProgressBar.close()
+        if self._deletingProgressBar is not None:
+            self._deletingProgressBar.close()
+
 
 def composeCallback(callbacks: typing.Iterable[AbstractCallback]):
-    """ Compile an iterable of callback methods together into a single Callback class object """
+    """Compile an iterable of callback methods together into a single Callback class object"""
 
     class ComposedCallback(NoneImplementedCallback):
-        """ Composed callback object """
+        """Composed callback object"""
 
         def __getattribute__(self, __name: str) -> Any:
 
@@ -232,4 +256,4 @@ def composeCallback(callbacks: typing.Iterable[AbstractCallback]):
 
             return apply
 
-    return ComposedCallback() # type: ignore
+    return ComposedCallback()  # type: ignore

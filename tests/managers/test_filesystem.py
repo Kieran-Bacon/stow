@@ -1,18 +1,19 @@
-import unittest
-import pytest
-
-import os
-import tempfile
-import shutil
-import random
-import string
-import time
 import datetime
-import pickle
+import errno
 import multiprocessing
+import os
+import pickle
+import shutil
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import pytest
 
 import stow
 from stow.managers import FS
+
 
 def mpManagerLSFunc(manager):
     return {x.name for x in manager.ls()}
@@ -86,6 +87,14 @@ class Test_Filesystem(unittest.TestCase):
     def test_splitArtefactTypeError(self):
         with self.assertRaises(TypeError):
             self.manager.mklink(10, 'path')
+
+    def test_mklink_without_permission(self):
+        with patch(
+            "stow.managers.filesystem.os.symlink",
+            side_effect=PermissionError(errno.EPERM, "Permission denied"),
+        ):
+            with self.assertRaises(stow.exceptions.OperationNotPermitted):
+                self.manager._mklink("/source", "/destination", soft=True)
 
     def test_relativePath(self):
 
@@ -422,12 +431,12 @@ class Test_Filesystem(unittest.TestCase):
         self.manager.mv('initial_file1.txt', 'initial_file2.txt')
         self.manager.mv('/initial_file2.txt', '/initial_file3.txt')
 
-        f = self.manager['/initial_file3.txt']
+        self.manager['/initial_file3.txt']
 
         self.manager.mv('initial_directory', 'initial_directory1')
         self.manager.mv('/initial_directory1', '/initial_directory2')
 
-        d = self.manager['/initial_directory2']
+        self.manager['/initial_directory2']
 
     def test_mv_files(self):
 
@@ -502,7 +511,7 @@ class Test_Filesystem(unittest.TestCase):
         # Make an empty directory to delete
         self.manager.mkdir('/directory')
 
-        tempDir = self.manager['/directory']
+        self.manager['/directory']
         self.assertTrue(tempfile._exists)
 
         # Delete the directory
@@ -588,7 +597,7 @@ class Test_Filesystem(unittest.TestCase):
             self.manager["/directory/subdirectory/file1.txt"].save(os.path.join(directory, "temp3.txt"))
 
             for i in range(1, 4):
-                with open(os.path.join(directory, "temp{}.txt".format(i)), "r") as handle:
+                with open(os.path.join(directory, f"temp{i}.txt"), "r") as handle:
                     self.assertEqual(handle.read(), "Overwriting the content of the file")
 
             # Assert that a non existent files can be localised and that they are created
@@ -709,7 +718,7 @@ class Test_Filesystem(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
 
             with pytest.raises(FileNotFoundError):
-                file = self.manager.put(os.path.join(directory, "file1.txt"), "/file1.txt")
+                self.manager.put(os.path.join(directory, "file1.txt"), "/file1.txt")
 
 
     def test_sync_empty(self):
@@ -718,7 +727,7 @@ class Test_Filesystem(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
 
             # Create a local fs manager
-            fsManager = stow.connect(manager="FS", path=directory)
+            fsManager = stow.connect(manager_name="FS", path=directory)
 
             fsManager.touch("/file1.txt")
             fsManager.touch("/nested/file2.txt")
@@ -742,7 +751,7 @@ class Test_Filesystem(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
 
             # Create a local fs manager
-            fsManager = stow.connect(manager="FS", path=directory)
+            fsManager = stow.connect(manager_name="FS", path=directory)
 
             fsManager.touch("/file1.txt")
             f2 = fsManager.touch("/file2.txt")
@@ -818,6 +827,4 @@ class Test_Filesystem(unittest.TestCase):
 
         result = pool.map(lambda x: x.name, self.manager.ls())
 
-        self.assertEqual(set(x.name for x in self.manager.ls()), set(result))
-
-
+        self.assertEqual({x.name for x in self.manager.ls()}, set(result))

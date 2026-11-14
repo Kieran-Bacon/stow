@@ -1,15 +1,14 @@
 import abc
 import contextlib
 
-class Localiser(contextlib.AbstractContextManager):
 
+class Localiser(contextlib.AbstractContextManager):
     def __init__(self):
         pass
 
     @abc.abstractmethod
     def start(self) -> str:
-        """ Returns path to the localised artefact """
-        pass
+        """Returns path to the localised artefact"""
 
     @abc.abstractmethod
     def close(self):

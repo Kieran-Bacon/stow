@@ -20,8 +20,8 @@ Managers | import path | protocol
 [Secure Shell ](secure-shell) | stow.managers.SSH | _ssh_
 
 ```python
-fs = stow.connect(manager="FS", path="~/Documents")
-s3 = stow.connect(manager="S3", bucket="bucket-name")  # Assuming aws creds are installed - else pass them
+fs = stow.connect(manager_name="FS", path="~/Documents")
+s3 = stow.connect(manager_name="S3", bucket="bucket-name")  # Assuming aws creds are installed - else pass them
 
 s3 = stow.managers.Amazon(
     "bucket-name"
@@ -42,7 +42,7 @@ from stow.managers import FS
 
 stow.ls("/home/kieran")
 
-fs = stow.connect(manager="fs", path="/home/kieran")
+fs = stow.connect(manager_name="fs", path="/home/kieran")
 fs.ls()
 
 fs = FS(path="/home/kieran/Downloads")
@@ -66,7 +66,7 @@ from stow.managers import S3
 
 stow.ls("s3://bucket-name/data")
 
-s3 = stow.connect(manager="s3", bucket="bucket-name")
+s3 = stow.connect(manager_name="s3", bucket="bucket-name")
 s3.ls()
 
 s3 = stow.managers.Amazon(

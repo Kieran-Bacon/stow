@@ -1,6 +1,5 @@
 import unittest
 
-from stow.managers.ssh import SSH
 
 class Test_SSH(unittest.TestCase):
 

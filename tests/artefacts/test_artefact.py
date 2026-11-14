@@ -2,12 +2,12 @@
 
 import os
 import shutil
-import unittest
-import pytest
 import tempfile
+import unittest
 
 import stow
 from stow.managers import FS
+
 
 class Test_Artefacts(unittest.TestCase):
 

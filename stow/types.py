@@ -1,15 +1,17 @@
-import os
 import enum
+import os
 import typing
 
 StrOrPathLike = typing.Union[str, os.PathLike[str]]
 
+
 @typing.runtime_checkable
 class TimestampAble(typing.Protocol):
-    def timestamp(self) -> float:
-        ...
+    def timestamp(self) -> float: ...
+
 
 TimestampLike = typing.Union[TimestampAble, float, int]
+
 
 class HashingAlgorithm(enum.Enum):
     MD5 = enum.auto()
