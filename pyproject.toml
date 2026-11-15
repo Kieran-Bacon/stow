@@ -26,6 +26,7 @@ stow = "stow.cli:cli"
 fs = "stow.managers:FS"
 s3 = "stow.managers.amazon:Amazon"
 k8s = "stow.managers.kubernetes:Kubernetes"
+sftp = "stow.managers.sftp:SFTP"
 
 [project.urls]
 Homepage = "https://github.com/Kieran-Bacon/stow"
@@ -59,6 +60,9 @@ drive = [
     "google-auth-oauthlib",
 ]
 ssh = [
+    "paramiko",
+]
+sftp = [
     "paramiko",
 ]
 k8s = [

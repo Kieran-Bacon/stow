@@ -1750,6 +1750,9 @@ k8s = [
 s3 = [
     { name = "boto3" },
 ]
+sftp = [
+    { name = "paramiko" },
+]
 ssh = [
     { name = "paramiko" },
 ]
@@ -1794,6 +1797,7 @@ drive = [
 ]
 k8s = [{ name = "kubernetes" }]
 s3 = [{ name = "boto3" }]
+sftp = [{ name = "paramiko" }]
 ssh = [{ name = "paramiko" }]
 test = [
     { name = "boto3-stubs", extras = ["s3"] },
