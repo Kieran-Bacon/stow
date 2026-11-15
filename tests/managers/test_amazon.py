@@ -579,11 +579,7 @@ class Test_Amazon(unittest.TestCase):
 
         manager = Amazon("bucket_name")
 
-        manager.mv(
-            "/source",
-            "/destination",
-            worker_config=stow.WorkerPoolConfig(max_workers=0),
-        )
+        manager.mv("/source", "/destination", max_concurrency=1)
 
         expected_artefacts = {
             "/destination": stow.Directory,
@@ -993,18 +989,17 @@ class Test_Amazon(unittest.TestCase):
                 )
             )
 
-    def test_local_mv_with_workconfig(self):
+    def test_local_mv_file_to_s3(self):
 
         with tempfile.TemporaryDirectory() as directory:
             local = stow.touch(stow.join(directory, "file1.txt"))
             local.content(b"HERE IS SOME CONTENT")
 
-            worker_config = stow.WorkerPoolConfig(max_workers=1, join=False)
             stow.mkdir("s3://example-bucket")
-            stow.mv(local, "s3://example-bucket/file1.txt", worker_config=worker_config)
+            stow.mv(local, "s3://example-bucket/file1.txt")
 
-            self.assertEqual(len(worker_config.futures), 1)
-            worker_config.join()
+            # The source is removed once the upload has completed
+            self.assertFalse(os.path.exists(local.path))
 
         self.assertEqual(
             stow.artefact("s3://example-bucket/file1.txt").content(),

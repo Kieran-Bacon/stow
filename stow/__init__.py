@@ -5,9 +5,9 @@ import os
 from . import callbacks, exceptions
 from .artefacts import Artefact, ArtefactOrPathLike, ArtefactType, Directory, File
 from .manager import Manager
+from .runtime import Runtime, get_runtime
 from .storage_classes import StorageClass
 from .types import HashingAlgorithm, StrOrPathLike, TimestampAble, TimestampLike
-from .worker_config import WorkerPoolConfig
 
 # Expose the util functions
 
@@ -73,4 +73,12 @@ mv = Manager.mv
 digest = Manager.digest
 sync = Manager.sync
 rm = Manager.rm
+aget = Manager.aget
+aput = Manager.aput
+acp = Manager.acp
+amv = Manager.amv
+arm = Manager.arm
+als = Manager.als
+aiterls = Manager.aiterls
+async_sync = Manager.async_sync
 supports_unicode_filenames = os.path.supports_unicode_filenames

@@ -1,5 +1,34 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Async API: `aget`, `aput`, `acp`, `amv`, `arm`, `als`, `aiterls` and `async_sync`, on `Manager` and at module level
+  (`await stow.aput(...)`).
+- `stow.runtime` - the process-wide `Runtime` (`stow.get_runtime()`) owning the I/O thread pool and the background
+  event loop. `get_runtime().configure(max_concurrency=...)` sizes the pool.
+- `max_concurrency` argument on every transfer to cap the number of in-flight tasks for that call.
+- Managers can override the async methods (`_aget`, `_aput`, `_acp`, `_amv`, `_arm`, `_als`) with native
+  implementations; by default they run the sync methods on the I/O pool.
+
+### Changed
+
+- The sync transfer methods (`get`, `put`, `cp`, `mv`, `rm`, `sync`) run the async implementation to completion.
+  Progress callbacks are called on stow's event loop thread (byte transfer callbacks still come from I/O threads).
+- S3 recursive listing runs one request per prefix concurrently.
+
+### Removed
+
+- `WorkerPoolConfig` and the `worker_config` argument on every method - use `max_concurrency` or the async API.
+
+### Fixed
+
+- Moves only delete the source once everything has been written to the destination.
+- Moving a single local file to S3 now removes the local file.
+- S3 directory uploads no longer share one tagging/metadata dict between files.
+- S3 recursive listing of a prefix with more objects than `s3_max_keys` no longer fails.
+
 ## [1.4.2] - 2025-01-09
 
 ### Fixed

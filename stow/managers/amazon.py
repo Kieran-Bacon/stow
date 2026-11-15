@@ -4,9 +4,8 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
-import concurrent
-import concurrent.futures
 import dataclasses
 import hashlib
 import io
@@ -16,9 +15,10 @@ import os
 import re
 import typing
 import urllib.parse
+from collections.abc import AsyncIterator, Generator
 from typing import (
-    Generator,
     Literal,
+    Self,
     overload,
 )
 
@@ -27,7 +27,6 @@ import boto3.exceptions
 import botocore.config
 from boto3.s3.transfer import TransferConfig
 from botocore.exceptions import ClientError
-from typing_extensions import Self
 
 from .. import exceptions, utils
 from ..artefacts import (
@@ -41,9 +40,14 @@ from ..artefacts import (
 )
 from ..callbacks import AbstractCallback
 from ..manager import AbstractCommandLineConfig, RemoteManager
+from ..runtime import (
+    TaskPool,
+    current_max_concurrency,
+    get_runtime,
+    iterate_in_thread,
+)
 from ..storage_classes import StorageClass, StorageClassInterface
 from ..types import HashingAlgorithm
-from ..worker_config import WorkerPoolConfig
 
 log = logging.getLogger(__name__)
 
@@ -101,30 +105,6 @@ def etagComparator(*files: File) -> bool:
                 digests.append(calculateBytesS3ETag(handle))
 
     return all(digests[0] == d for d in digests[1:])
-
-
-@dataclasses.dataclass
-class DeleteRoot:
-    root: Artefact
-    worker_config: WorkerPoolConfig
-    callback: AbstractCallback
-
-    count: int = 0
-    size: int = 0
-
-    def trigger_delete(self):
-        """Start the delete process on the source object"""
-        # TODO review - going directly avoids having to check the source again
-        # self.root.delete(force=True, callback=callback)
-        self.root._manager._rm(
-            self.root.path, callback=self.callback, worker_config=self.worker_config
-        )
-
-    def finish_task(self):
-        """Finish a required task before the delete process - increment the count and delete the source if final task"""
-        self.count += 1
-        if self.count == self.size:
-            self.trigger_delete()
 
 
 @dataclasses.dataclass
@@ -295,12 +275,15 @@ class Amazon(RemoteManager):
         # NOTE
         # The max pool connections default is 10 - so machines with a large number of threads may exceed this count and
         # experience a very slow connection plus urllib3 pool warnings.
-        # Thread pools created by stow will be created with the system cpu count
+        # Thread pools created by stow will be created with the system cpu count. The async API runs up to the runtime's
+        # max_concurrency requests at once, so the pool must be at least that large.
         self._aws_session = aws_session
         self._s3 = self._aws_session.client(
             "s3",
             config=botocore.config.Config(
-                max_pool_connections=(os.cpu_count() or 5) * 2,
+                max_pool_connections=max(
+                    (os.cpu_count() or 5) * 2, get_runtime().max_concurrency
+                ),
             ),
         )
 
@@ -740,80 +723,6 @@ class Amazon(RemoteManager):
         )
         callback.written(destination)
 
-    def _get(
-        self,
-        source: ArtefactType,
-        destination: str,
-        *,
-        callback: AbstractCallback,
-        worker_config: WorkerPoolConfig,
-        modified_time: float | None,
-        accessed_time: float | None,
-    ):
-
-        callback.writing(1)
-
-        bucket, key = self._pathComponents(source)
-
-        if bucket is None:
-            worker_config = worker_config.detach()
-
-            for bucket in self._s3.list_buckets()["Buckets"]:
-                worker_config.submit(
-                    self._get,
-                    self.join(source, bucket["Name"]),
-                    self.join(destination, bucket["Name"]),
-                    callback=callback,
-                    modified_time=modified_time,
-                    accessed_time=accessed_time,
-                    worker_config=worker_config,
-                )
-
-            worker_config.conclude()
-
-        else:
-            # If the source object is a directory
-            if isinstance(source, Directory):
-                # Loop through all objects under that prefix and create them locally
-                for results in self._list_objects(bucket, key):
-                    callback.writing(len(results))
-
-                    for s3File in results.files:
-                        # Create object absolute path locally
-                        destinationPath = os.path.join(
-                            destination, source.relpath(s3File, separator="/")
-                        )
-
-                        # Download the artefact to that location
-                        if s3File.path[-1] != "/":
-                            # Ensure the directory for that object
-                            os.makedirs(os.path.dirname(destinationPath), exist_ok=True)
-
-                            worker_config.submit(
-                                self._download_file,
-                                s3File,
-                                destinationPath,
-                                modified_time=modified_time or s3File.modifiedTime,
-                                accessed_time=accessed_time or s3File.accessedTime,
-                                callback=callback,
-                            )
-
-                        else:
-                            os.makedirs(destinationPath, exist_ok=True)
-                            callback.written(destinationPath)
-
-                callback.written(source.path)
-
-            else:
-                worker_config.submit(
-                    self._download_file,
-                    source,
-                    destination,
-                    modified_time=modified_time or source.modifiedTime.timestamp(),
-                    accessed_time=accessed_time or source.accessedTime.timestamp(),
-                    callback=callback,
-                )
-
     def _getBytes(self, source: File, callback: AbstractCallback) -> bytes:
 
         bucket, key = self._pathComponents(source)
@@ -849,9 +758,21 @@ class Amazon(RemoteManager):
         callback: AbstractCallback,
         content_type: str | None,
         storage_class: AmazonStorageClass,
-        delete_source: bool = False,
-        delete_root: DeleteRoot | None = None,
     ):
+        """Upload a single file (localising it first if it is remote). Blocking - run on the I/O pool."""
+
+        upload_args = {
+            "ExtraArgs": {
+                "StorageClass": storage_class.value,
+                "ContentType": (
+                    content_type
+                    or mimetypes.guess_type(key)[0]
+                    or "application/octet-stream"
+                ),
+                **extra_args,
+            },
+            "Config": TransferConfig(use_threads=False),
+        }
 
         with source.localise() as abspath:
             try:
@@ -859,226 +780,24 @@ class Amazon(RemoteManager):
                     abspath,
                     bucket,
                     key,
-                    ExtraArgs={
-                        "StorageClass": storage_class.value,
-                        "ContentType": (
-                            content_type
-                            or mimetypes.guess_type(key)[0]
-                            or "application/octet-stream"
-                        ),
-                        **extra_args,
-                    },
                     Callback=callback.get_bytes_transfer(key, source.size),
-                    Config=TransferConfig(use_threads=False),
+                    **upload_args,
                 )
-
-                if delete_source:
-                    # Delete the source that is being put - straight away
-                    source._manager._rm(path=source.path, callback=callback)
-
-                elif delete_root is not None:
-                    # Update the delete root shared object - delete source root once all tasks complete
-                    delete_root.finish_task()
 
             except boto3.exceptions.S3UploadFailedError:
-                if self._ensureBucket(bucket):
-                    # The bucket was not present but it has now been created - we should be able to put item now
-
-                    self._s3.upload_file(
-                        abspath,
-                        bucket,
-                        key,
-                        ExtraArgs={
-                            "StorageClass": storage_class.value,
-                            "ContentType": (
-                                content_type
-                                or mimetypes.guess_type(key)[0]
-                                or "application/octet-stream"
-                            ),
-                            **extra_args,
-                        },
-                        Callback=callback.get_bytes_transfer(key, source.size),
-                    )
-
-                else:
+                if not self._ensureBucket(bucket):
                     raise
 
-            except:
-                log.exception("Unhandled error on file put")
-                raise
-
-        callback.written(key)
-
-    def _put(
-        self,
-        source: ArtefactType,
-        destination: str,
-        *,
-        callback: AbstractCallback,
-        worker_config: WorkerPoolConfig,
-        content_type: str | None,
-        storage_class: StorageClass | None,
-        tags: Metadata | None = None,
-        metadata: Metadata | None = None,
-        delete_source: bool = False,
-        delete_root: DeleteRoot | None = None,
-        **kwargs,
-    ):
-
-        # Mark that we are writting this source
-        callback.writing(1)
-
-        # Parse the destination string into the full bucket path
-        bucket, key = self._pathComponents(destination)
-
-        if bucket is None:
-            if isinstance(source, File):
-                raise exceptions.OperationNotPermitted(
-                    f"Attempting to overwrite... s3 [{destination}]. With a... file [{source}]"
-                )
-
-            if delete_source:
-                delete_root = DeleteRoot(
-                    root=source, callback=callback, worker_config=worker_config
-                )
-
-            # We are putting this directory at the bucket level - each artefact inside will become a bucket
-            for artefact in source.iterls():
-                if isinstance(artefact, Directory):
-                    self._ensureBucket(artefact.basename)
-
-                    # Put the contents of the directory into the bucket
-                    self._put(
-                        artefact,
-                        "/" + artefact.basename,
-                        callback=callback,
-                        worker_config=worker_config,
-                        content_type=content_type,
-                        tags=tags,
-                        metadata=metadata,
-                        storage_class=storage_class,
-                        delete_source=delete_source,
-                        delete_root=delete_root,
-                    )
-
-                else:
-                    raise exceptions.OperationNotPermitted(
-                        f"S3 bucket level cannot store files - {destination} is invalid for source {source}"
-                    )
-
-        else:
-            # Ensure that the bucket that we are writting to is available
-            self._ensureBucket(bucket)
-
-            # Setup metadata about the objects being put
-            amazon_storage_class = AmazonStorageClass.convert(
-                storage_class or self.storage_class
-            )
-            extra_args = {}
-
-            if isinstance(source, Directory):
-                # Putting a directory of artefacts - iterate through all subartefacts and put
-
-                # Set the initial directory to process + add a delete directory if needed
-                directories = [source]
-                if delete_source and delete_root is None:
-                    delete_root = DeleteRoot(
-                        root=source, callback=callback, worker_config=worker_config
-                    )
-
-                # Continue to process sub directories
-                while directories:
-                    directory = directories.pop(0)
-
-                    artefact = None
-                    for artefact in directory.iterls():
-                        callback.writing(1)
-
-                        if isinstance(artefact, File):
-                            if delete_root is not None:
-                                delete_root.size += 1
-
-                            file_destination = self.join(
-                                key,
-                                source.relpath(artefact, separator="/"),
-                                separator="/",
-                            )
-
-                            if tags is not None:
-                                extra_args["Tagging"] = urllib.parse.urlencode(
-                                    self._freezeMetadata(tags, artefact)
-                                )
-
-                            if metadata is not None:
-                                extra_args["Metadata"] = self._freezeMetadata(
-                                    metadata, artefact
-                                )
-
-                            worker_config.submit(
-                                self._localise_put_file,
-                                artefact,
-                                bucket,
-                                file_destination,
-                                extra_args=extra_args,
-                                callback=callback,
-                                content_type=content_type,
-                                storage_class=amazon_storage_class,
-                                delete_source=False,
-                                delete_root=delete_root,
-                            )
-
-                        else:
-                            directories.append(artefact)
-
-                    if artefact is None:
-                        # The directory was empty and therefore nothing was uploaded.
-
-                        s3Bucket, s3DirectoryFilepath = self._pathComponents(
-                            self.join(
-                                destination,
-                                source.relpath(directory, separator="/"),
-                                separator="/",
-                            )
-                        )
-
-                        worker_config.submit(
-                            self._s3.put_object,
-                            Body=b"",
-                            Bucket=s3Bucket,
-                            Key=s3DirectoryFilepath + "/",
-                            # callback=callback,
-                            # StorageClass=amazon_storage_class.value  # This is a dictionary file so I don't know if its needed
-                        )
-
-                    callback.written(directory.path)
-
-                if delete_root is not None and delete_root.size == 0:
-                    # We moved a number of directories that didn't have any files inside them
-                    # We are safe to trigger the delete in the main thread of the directory source
-                    delete_root.trigger_delete()
-
-            else:
-                if tags is not None:
-                    extra_args["Tagging"] = urllib.parse.urlencode(
-                        self._freezeMetadata(tags, source)
-                    )
-
-                if metadata is not None:
-                    extra_args["Metadata"] = self._freezeMetadata(metadata, source)
-
-                worker_config.submit(
-                    self._localise_put_file,
-                    source,
+                # The bucket was not present but it has now been created - we should be able to put item now
+                self._s3.upload_file(
+                    abspath,
                     bucket,
                     key,
-                    extra_args=extra_args,
-                    callback=callback,
-                    content_type=content_type,
-                    storage_class=amazon_storage_class,
-                    delete_source=delete_source,
+                    Callback=callback.get_bytes_transfer(key, source.size),
+                    **upload_args,
                 )
 
-        return PartialArtefact(self, destination)
+        callback.written(key)
 
     def _putBytes(
         self,
@@ -1140,92 +859,6 @@ class Amazon(RemoteManager):
 
             return PartialArtefact(self, destination)
 
-    def _ls(
-        self,
-        directory: str,
-        recursive: bool = False,
-        *,
-        include_metadata: bool = False,
-        worker_config: WorkerPoolConfig,
-    ) -> Generator[ArtefactType, None, None]:
-
-        bucket, key = self._pathComponents(directory)
-
-        if not recursive:
-            for dir_stat in self._list_objects(
-                bucket,
-                key,
-                "/",
-                include_metadata=include_metadata,
-                include_directory_placeholder=False,
-            ):
-                yield from dir_stat.directories
-                yield from dir_stat.files
-            return
-
-        else:
-            # Crack this nut with my sledge
-
-            # Get a subsection of the worker_pool to parallelise the fetching of artefacts
-            worker_config = worker_config.detach()
-
-            # Submit the initial request to list the top level directory
-            worker_config.submit(
-                lambda *args, **kwargs: next(self._list_objects(*args, **kwargs)),
-                bucket,
-                key,
-                "/",
-                include_metadata=include_metadata,
-                paginate=True,
-                include_directory_placeholder=False,
-            )
-
-            # Begin the loop of work of tasks fetching deeper and deeper layers of the filesystem
-            while worker_config.futures:
-                # Dequeue tasks we are going to wait to complete, reset the source for the next level of results
-                enqueued, worker_config.futures = worker_config.futures, []
-
-                # For the completed work
-                for future in concurrent.futures.as_completed(enqueued):
-                    try:
-                        dir_stat: DirStat = future.result()
-                    except StopIteration:
-                        continue
-
-                    # Iterate over the response and enqueue the next layer of recursion
-                    for directoryKey, directoryObj in zip(
-                        dir_stat.directory_keys, dir_stat.directories
-                    ):
-                        worker_config.submit(
-                            lambda *args, **kwargs: next(
-                                self._list_objects(*args, **kwargs)
-                            ),
-                            bucket,
-                            directoryKey,
-                            "/",
-                            include_metadata=include_metadata,
-                            paginate=True,
-                            include_directory_placeholder=False,
-                        )
-                        yield directoryObj
-
-                    # Yield the currently collected information
-                    yield from dir_stat.files
-
-                    if dir_stat.next_marker:
-                        worker_config.submit(
-                            lambda *args, **kwargs: next(
-                                self._list_objects(*args, **kwargs)
-                            ),
-                            bucket,
-                            dir_stat.path,
-                            "/",
-                            include_metadata=include_metadata,
-                            pagination=True,
-                            marker=dir_stat.next_marker,
-                            include_directory_placeholder=False,
-                        )
-
     def _copy_object(
         self,
         *,
@@ -1241,29 +874,239 @@ class Amazon(RemoteManager):
             sourceBucket, key = delete
             self._s3.delete_object(Bucket=sourceBucket, Key=key)
 
-    def _cp(
+    # ------------------------------------------------------------------------------------------------------ async API
+    # Native async transfers. Each S3 request runs on stow's I/O thread pool; fan-out is bounded by a `TaskPool`, and a
+    # method only returns once everything it started has finished - so "delete the source after the copy" is just a
+    # statement after the `async with` block, with no shared counters.
+
+    def _extraArgs(
+        self,
+        artefact: ArtefactType,
+        tags: Metadata | None,
+        metadata: Metadata | None,
+    ) -> dict[str, typing.Any]:
+        """Build the per-object tagging/metadata arguments for an upload or copy - a fresh dict for every object"""
+        extra_args = {}
+        if tags is not None:
+            extra_args["Tagging"] = urllib.parse.urlencode(
+                self._freezeMetadata(tags, artefact)
+            )
+        if metadata is not None:
+            extra_args["Metadata"] = self._freezeMetadata(metadata, artefact)
+        return extra_args
+
+    async def _aget(
         self,
         source: ArtefactType,
         destination: str,
+        /,
         *,
-        move: bool = False,
+        callback: AbstractCallback,
+        modified_time: float | None,
+        accessed_time: float | None,
+    ):
+        runtime = get_runtime()
+        callback.writing(1)
+
+        bucket, key = self._pathComponents(source)
+
+        if bucket is None:
+            # Download every bucket into a directory of the same name
+            buckets = (await runtime.to_thread(self._s3.list_buckets))["Buckets"]
+
+            async with TaskPool() as pool:
+                for s3Bucket in buckets:
+                    await pool.spawn(
+                        self._aget,
+                        Directory(self, "/" + s3Bucket["Name"]),
+                        os.path.join(destination, s3Bucket["Name"]),
+                        callback=callback,
+                        modified_time=modified_time,
+                        accessed_time=accessed_time,
+                    )
+
+            callback.written(source.path)
+
+        elif isinstance(source, Directory):
+            async with TaskPool() as pool:
+                async for results in iterate_in_thread(self._list_objects(bucket, key)):
+                    callback.writing(len(results))
+
+                    for s3File in results.files:
+                        destinationPath = os.path.join(
+                            destination, source.relpath(s3File, separator="/")
+                        )
+
+                        if s3File.path[-1] != "/":
+                            os.makedirs(os.path.dirname(destinationPath), exist_ok=True)
+                            await pool.spawn_thread(
+                                self._download_file,
+                                s3File,
+                                destinationPath,
+                                modified_time=modified_time or s3File.modifiedTime,
+                                accessed_time=accessed_time or s3File.accessedTime,
+                                callback=callback,
+                            )
+
+                        else:
+                            os.makedirs(destinationPath, exist_ok=True)
+                            callback.written(destinationPath)
+
+            callback.written(source.path)
+
+        else:
+            # Resolving the source's times may need a request - keep it off the event loop
+            await runtime.to_thread(
+                lambda: self._download_file(
+                    source,
+                    destination,
+                    modified_time=modified_time or source.modifiedTime.timestamp(),
+                    accessed_time=accessed_time or source.accessedTime.timestamp(),
+                    callback=callback,
+                )
+            )
+
+    async def _aput(
+        self,
+        source: ArtefactType,
+        destination: str,
+        /,
+        *,
+        callback: AbstractCallback,
+        content_type: str | None,
+        storage_class: StorageClass | None,
+        tags: Metadata | None = None,
+        metadata: Metadata | None = None,
+        delete_source: bool = False,
+        **kwargs,
+    ) -> ArtefactType:
+        runtime = get_runtime()
+        callback.writing(1)
+
+        bucket, key = self._pathComponents(destination)
+
+        if bucket is None:
+            # Putting a directory at the bucket level - each directory inside becomes a bucket
+            if isinstance(source, File):
+                raise exceptions.OperationNotPermitted(
+                    f"Attempting to overwrite... s3 [{destination}]. With a... file [{source}]"
+                )
+
+            children = [
+                artefact async for artefact in iterate_in_thread(source.iterls(), 256)
+            ]
+            for artefact in children:
+                if not isinstance(artefact, Directory):
+                    raise exceptions.OperationNotPermitted(
+                        f"S3 bucket level cannot store files - {destination} is invalid for source {source}"
+                    )
+
+            async with TaskPool() as pool:
+                for artefact in children:
+                    await runtime.to_thread(self._ensureBucket, artefact.basename)
+                    await pool.spawn(
+                        self._aput,
+                        artefact,
+                        "/" + artefact.basename,
+                        callback=callback,
+                        content_type=content_type,
+                        storage_class=storage_class,
+                        tags=tags,
+                        metadata=metadata,
+                    )
+
+        else:
+            await runtime.to_thread(self._ensureBucket, bucket)
+
+            amazon_storage_class = AmazonStorageClass.convert(
+                storage_class or self.storage_class
+            )
+
+            if isinstance(source, Directory):
+                async with TaskPool() as pool:
+                    directories = [source]
+                    while directories:
+                        directory = directories.pop(0)
+
+                        empty = True
+                        async for artefact in iterate_in_thread(directory.iterls(), 256):
+                            empty = False
+                            callback.writing(1)
+
+                            if isinstance(artefact, File):
+                                await pool.spawn_thread(
+                                    self._localise_put_file,
+                                    artefact,
+                                    bucket,
+                                    self.join(
+                                        key,
+                                        source.relpath(artefact, separator="/"),
+                                        separator="/",
+                                    ),
+                                    extra_args=self._extraArgs(artefact, tags, metadata),
+                                    callback=callback,
+                                    content_type=content_type,
+                                    storage_class=amazon_storage_class,
+                                )
+
+                            else:
+                                directories.append(artefact)
+
+                        if empty:
+                            # Nothing to upload - write a placeholder so the empty directory exists
+                            s3Bucket, s3DirectoryKey = self._pathComponents(
+                                self.join(
+                                    destination,
+                                    source.relpath(directory, separator="/"),
+                                    separator="/",
+                                )
+                            )
+                            await pool.spawn_thread(
+                                self._s3.put_object,
+                                Body=b"",
+                                Bucket=s3Bucket,
+                                Key=s3DirectoryKey + "/",
+                            )
+
+                        callback.written(directory.path)
+
+            else:
+                await runtime.to_thread(
+                    self._localise_put_file,
+                    source,
+                    bucket,
+                    key,
+                    extra_args=self._extraArgs(source, tags, metadata),
+                    callback=callback,
+                    content_type=content_type,
+                    storage_class=amazon_storage_class,
+                )
+
+        if delete_source:
+            # Every upload above has completed - safe to remove the source
+            await source._manager._arm(source.path, callback=callback)
+
+        return PartialArtefact(self, destination)
+
+    async def _acp(
+        self,
+        source: ArtefactType,
+        destination: str,
+        /,
+        *,
         callback: AbstractCallback,
         tags: Metadata | None,
         metadata: Metadata | None,
         content_type: str | None,
         storage_class: StorageClassInterface | None,
-        worker_config: WorkerPoolConfig,
+        move: bool = False,
         **kwargs,
     ) -> ArtefactType:
-
-        # Record that the source is being written into the target
+        runtime = get_runtime()
         callback.writing(1)
 
-        # Get the source manager - this should be s3 anyway
         sourceManager = self.manager(source)
         sourceBucket, sourceKey = sourceManager._pathComponents(source.path)
-
-        # Parse the destination location
         destinationBucket, destinationKey = self._pathComponents(destination)
 
         if sourceBucket is None and destinationBucket is None:
@@ -1274,113 +1117,97 @@ class Amazon(RemoteManager):
 
         elif sourceBucket is None:
             # Backing up all buckets into a directory of s3
+            buckets = (await runtime.to_thread(sourceManager._s3.list_buckets))[
+                "Buckets"
+            ]
 
-            for bucket in sourceManager._s3.list_buckets()["Buckets"]:
-                self._cp(
-                    Directory(sourceManager, "/" + bucket["Name"]),
-                    "/".join((destination, bucket["Name"])),
-                    move=False,
-                    callback=callback,
-                    tags=tags,
-                    metadata=metadata,
-                    content_type=content_type,
-                    storage_class=storage_class,
-                    worker_config=worker_config,
-                )
+            async with TaskPool() as pool:
+                for s3Bucket in buckets:
+                    await pool.spawn(
+                        self._acp,
+                        Directory(sourceManager, "/" + s3Bucket["Name"]),
+                        "/".join((destination, s3Bucket["Name"])),
+                        callback=callback,
+                        tags=tags,
+                        metadata=metadata,
+                        content_type=content_type,
+                        storage_class=storage_class,
+                    )
 
         elif destinationBucket is None:
-            # Convert a directory into a buckets
-
+            # Convert the directories of the source into buckets
             if isinstance(source, File):
-                raise exceptions.OperationNotPermitted(r"Cannot coppy {source} onto S3")
+                raise exceptions.OperationNotPermitted(f"Cannot copy {source} onto S3")
 
-            else:
-                for artefact in source.iterls():
-                    if isinstance(artefact, Directory):
-                        self._cp(
-                            artefact,
-                            "/" + artefact.basename,
-                            move=False,
-                            callback=callback,
-                            tags=tags,
-                            metadata=metadata,
-                            content_type=content_type,
-                            storage_class=storage_class,
-                            worker_config=worker_config,
-                        )
+            children = [
+                artefact async for artefact in iterate_in_thread(source.iterls(), 256)
+            ]
+            for artefact in children:
+                if not isinstance(artefact, Directory):
+                    raise exceptions.OperationNotPermitted(
+                        f"S3 does not support storing files at the bucket level - {artefact} cannot exist at s3://{artefact.basename}"
+                    )
 
-                    else:
-                        raise exceptions.OperationNotPermitted(
-                            f"S3 does not support storing files at the bucket level - {artefact} cannot exist at s3://{artefact.basename}"
-                        )
+            async with TaskPool() as pool:
+                for artefact in children:
+                    await pool.spawn(
+                        self._acp,
+                        artefact,
+                        "/" + artefact.basename,
+                        callback=callback,
+                        tags=tags,
+                        metadata=metadata,
+                        content_type=content_type,
+                        storage_class=storage_class,
+                    )
 
         else:
-            # Setup defaults
             amazon_storage_class = AmazonStorageClass.convert(
                 storage_class or self.storage_class
             )
-            copy_args = {}
+            objectContentType = (
+                content_type
+                or mimetypes.guess_type(destination)[0]
+                or "application/octet-stream"
+            )
 
             if isinstance(source, Directory):
-                for result in sourceManager._list_objects(sourceBucket, sourceKey):
-                    callback.writing(len(result))
+                async with TaskPool() as pool:
+                    async for result in iterate_in_thread(
+                        sourceManager._list_objects(sourceBucket, sourceKey)
+                    ):
+                        callback.writing(len(result))
 
-                    for sourceSubKey, sourceSubFile in zip(result.keys, result.files):
-                        if tags is not None:
-                            copy_args["Tagging"] = urllib.parse.urlencode(
-                                self._freezeMetadata(tags, sourceSubFile)
+                        for sourceSubKey, sourceSubFile in zip(result.keys, result.files):
+                            relpath = self.relpath(sourceSubKey, sourceKey, separator="/")
+                            if sourceSubKey[-1] == "/":
+                                relpath += "/"
+
+                            await pool.spawn_thread(
+                                self._copy_object,
+                                CopySource={"Bucket": sourceBucket, "Key": sourceSubKey},
+                                Bucket=destinationBucket,
+                                Key=self.join(destinationKey, relpath, separator="/"),
+                                ContentType=objectContentType,
+                                StorageClass=amazon_storage_class.value,
+                                callback=callback,
+                                delete=(sourceBucket, sourceSubKey) if move else None,
+                                **self._extraArgs(sourceSubFile, tags, metadata),
                             )
 
-                        if metadata is not None:
-                            copy_args["Metadata"] = self._freezeMetadata(
-                                metadata, sourceSubFile
-                            )
-
-                        # Copy the object from the source object to the relative location in the destination location
-                        relpath = self.relpath(sourceSubKey, sourceKey, separator="/")
-                        if sourceSubKey[-1] == "/":
-                            relpath += "/"
-
-                        # Join the relative path to the destination location
-                        subDestinationKey = self.join(
-                            destinationKey, relpath, separator="/"
-                        )
-
-                        worker_config.submit(
-                            self._copy_object,
-                            CopySource={"Bucket": sourceBucket, "Key": sourceSubKey},
-                            Bucket=destinationBucket,
-                            Key=subDestinationKey,
-                            ContentType=(
-                                content_type
-                                or mimetypes.guess_type(destination)[0]
-                                or "application/octet-stream"
-                            ),
-                            StorageClass=amazon_storage_class.value,
-                            callback=callback,
-                            delete=(sourceBucket, sourceSubKey) if move else None,
-                            **copy_args,
-                        )
-
-                # Now that this directory was written - signal that it has been written.
                 callback.written(source.path)
 
             else:
+                copy_args = {}
                 if metadata is not None:
                     copy_args["Metadata"] = self._freezeMetadata(metadata, source)
 
-                # Copy the object from the source object to the relative location in the destination location
-                worker_config.submit(
+                await runtime.to_thread(
                     self._copy_object,
                     CopySource={"Bucket": sourceBucket, "Key": sourceKey},
                     Bucket=destinationBucket,
-                    # The Relative path to the source joined onto the destination path
                     Key=destinationKey,
-                    ContentType=(
-                        content_type
-                        or mimetypes.guess_type(destination)[0]
-                        or "application/octet-stream"
-                    ),
+                    ContentType=objectContentType,
                     StorageClass=amazon_storage_class.value,
                     callback=callback,
                     delete=(sourceBucket, sourceKey) if move else None,
@@ -1389,12 +1216,122 @@ class Amazon(RemoteManager):
 
         return PartialArtefact(self, destination)
 
-    def _mv(self, source: ArtefactType, destination: str, **kwargs):
+    async def _amv(self, source: ArtefactType, destination: str, /, **kwargs):
+        return await self._acp(source, destination, move=True, **kwargs)
 
-        # Copy the source objects to the destination
-        copied_artefact = self._cp(source, destination, move=True, **kwargs)
+    def _ls(
+        self,
+        directory: str,
+        recursive: bool = False,
+        *,
+        include_metadata: bool = False,
+    ) -> Generator[ArtefactType, None, None]:
 
-        return copied_artefact
+        if recursive:
+            # Recursive listing fans out one request per prefix - drive the async implementation
+            yield from get_runtime().iterate(
+                self._als(directory, True, include_metadata=include_metadata)
+            )
+            return
+
+        bucket, key = self._pathComponents(directory)
+        for dir_stat in self._list_objects(
+            bucket,
+            key,
+            "/",
+            include_metadata=include_metadata,
+            include_directory_placeholder=False,
+        ):
+            yield from dir_stat.directories
+            yield from dir_stat.files
+
+    async def _als(
+        self,
+        directory: str,
+        recursive: bool = False,
+        *,
+        include_metadata: bool = False,
+    ) -> AsyncIterator[ArtefactType]:
+
+        runtime = get_runtime()
+
+        if not recursive:
+            async for artefact in iterate_in_thread(
+                self._ls(directory, include_metadata=include_metadata), 256
+            ):
+                yield artefact
+            return
+
+        # Recursive: list every prefix concurrently, enqueueing sub-prefixes as they are discovered. Tasks are tracked
+        # by hand rather than with a TaskPool, because this generator yields while they are running.
+        slots = asyncio.Semaphore(current_max_concurrency())
+
+        def page(bucket: str | None, prefix: str, marker: str) -> DirStat:
+            return next(
+                self._list_objects(
+                    bucket,
+                    prefix,
+                    "/",
+                    include_metadata=include_metadata,
+                    paginate=False,
+                    marker=marker,
+                    include_directory_placeholder=False,
+                )
+            )
+
+        async def fetch(bucket: str, prefix: str, marker: str = ""):
+            async with slots:
+                return bucket, await runtime.to_thread(page, bucket, prefix, marker)
+
+        bucket, key = self._pathComponents(directory)
+        pending: set[asyncio.Future] = set()
+
+        try:
+            if bucket is None:
+                # Listing all of s3 - every bucket is a top level directory
+                stat = await runtime.to_thread(page, None, key, "")
+                for bucketDirectory in stat.directories:
+                    pending.add(asyncio.ensure_future(fetch(bucketDirectory.basename, "")))
+                    yield bucketDirectory
+
+            else:
+                pending.add(asyncio.ensure_future(fetch(bucket, key)))
+
+            while pending:
+                done, pending = await asyncio.wait(
+                    pending, return_when=asyncio.FIRST_COMPLETED
+                )
+
+                for task in done:
+                    taskBucket, dir_stat = task.result()
+
+                    for directoryKey, directoryObj in zip(
+                        dir_stat.directory_keys, dir_stat.directories
+                    ):
+                        pending.add(
+                            asyncio.ensure_future(fetch(taskBucket, directoryKey))
+                        )
+                        yield directoryObj
+
+                    for file in dir_stat.files:
+                        yield file
+
+                    if dir_stat.next_marker:
+                        pending.add(
+                            asyncio.ensure_future(
+                                fetch(
+                                    taskBucket,
+                                    dir_stat.path.removesuffix("/"),
+                                    dir_stat.next_marker,
+                                )
+                            )
+                        )
+
+        finally:
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
 
     def _rm(self, *artefacts: str, callback: AbstractCallback, **kwargs):
         callback.deleting(len(artefacts))

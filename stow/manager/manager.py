@@ -25,9 +25,9 @@ from ..artefacts import (
 )
 from ..callbacks import AbstractCallback, DefaultCallback
 from ..localiser import Localiser
+from ..runtime import TaskPool, concurrency_limit, get_runtime
 from ..storage_classes import StorageClass
 from ..types import HashingAlgorithm, StrOrPathLike, TimestampLike
-from ..worker_config import WorkerPoolConfig
 from .abstract_methods import AbstractManager
 
 log = logging.getLogger(__name__)
@@ -1031,6 +1031,14 @@ class Manager(AbstractManager):
         else:
             raise TypeError(f"Cannot get file digest for directory {obj}")
 
+    # ------------------------------------------------------------------------------------------------------ transfers
+    # The async methods (aget/aput/acp/amv/arm/async_sync/aiterls) hold the implementation. Blocking SDK calls run on
+    # stow's I/O thread pool (see `stow.runtime`), and each coroutine only returns once every piece of work it started
+    # has finished. The sync methods run the async ones to completion on stow's background event loop.
+    #
+    # Every transfer accepts `max_concurrency` to cap the number of in-flight tasks for that call (default: the
+    # runtime's `max_concurrency`, see `stow.get_runtime().configure`).
+
     @overload
     def get(
         self,
@@ -1041,9 +1049,8 @@ class Manager(AbstractManager):
         callback: AbstractCallback = DefaultCallback(),
         modified_time: TimestampLike | None = None,
         accessed_time: TimestampLike | None = None,
-        worker_config: WorkerPoolConfig | None = None,
-    ) -> bytes:
-        pass
+        max_concurrency: int | None = None,
+    ) -> bytes: ...
 
     @overload
     def get(
@@ -1055,9 +1062,8 @@ class Manager(AbstractManager):
         callback: AbstractCallback = DefaultCallback(),
         modified_time: TimestampLike | None = None,
         accessed_time: TimestampLike | None = None,
-        worker_config: WorkerPoolConfig | None = None,
-    ) -> ArtefactType:
-        pass
+        max_concurrency: int | None = None,
+    ) -> ArtefactType: ...
 
     def get(
         self,
@@ -1068,70 +1074,110 @@ class Manager(AbstractManager):
         callback: AbstractCallback = DefaultCallback(),
         modified_time: TimestampLike | None = None,
         accessed_time: TimestampLike | None = None,
-        worker_config: WorkerPoolConfig | None = None,
-    ) -> Artefact | bytes:
+        max_concurrency: int | None = None,
+    ) -> ArtefactType | bytes:
         """Get an artefact from a local or remote source and download the artefact either to a local artefact or as bytes
 
         Args:
             source (Artefact|str): The source artefact to be downloaded
             destination (str) = None: The local path to write the artefact. If None return file as bytes
             overwrite (bool) = False: local directory protection - to overwrite a directory with overwrite must be True
+            max_concurrency (int) = None: Cap on in-flight transfers for this call
 
         Return:
             Artefact|bytes: The local artefact downloaded, or the bytes of the source artefact.
         """
+        return get_runtime().run(
+            self.aget(
+                source,
+                destination,
+                overwrite,
+                callback=callback,
+                modified_time=modified_time,
+                accessed_time=accessed_time,
+                max_concurrency=max_concurrency,
+            )
+        )
 
-        worker_config = worker_config or WorkerPoolConfig(shutdown=True)
+    @overload
+    async def aget(
+        self,
+        source: ArtefactOrPathLike,
+        destination: None = None,
+        overwrite: bool = False,
+        *,
+        callback: AbstractCallback = DefaultCallback(),
+        modified_time: TimestampLike | None = None,
+        accessed_time: TimestampLike | None = None,
+        max_concurrency: int | None = None,
+    ) -> bytes: ...
 
-        try:
-            # Split into object and path - Ensure that the artefact to get is from this manager
-            manager, obj, _ = self._splitArtefactForm(source, external=False)
+    @overload
+    async def aget(
+        self,
+        source: ArtefactOrPathLike,
+        destination: str,
+        overwrite: bool = False,
+        *,
+        callback: AbstractCallback = DefaultCallback(),
+        modified_time: TimestampLike | None = None,
+        accessed_time: TimestampLike | None = None,
+        max_concurrency: int | None = None,
+    ) -> ArtefactType: ...
 
-            # Ensure the destination - Remove or raise issue for a local artefact at the location where the get is called
-            if destination is not None:
-                localManager: Manager = self.connect("FS")
-                destinationAbspath = os.path.join(os.getcwd(), destination)
+    async def aget(
+        self,
+        source: ArtefactOrPathLike,
+        destination: str | None = None,
+        overwrite: bool = False,
+        *,
+        callback: AbstractCallback = DefaultCallback(),
+        modified_time: TimestampLike | None = None,
+        accessed_time: TimestampLike | None = None,
+        max_concurrency: int | None = None,
+    ) -> ArtefactType | bytes:
+        """Async `get`"""
+        runtime = get_runtime()
 
-                if os.path.exists(destinationAbspath):
-                    localManager.rm(destinationAbspath, recursive=overwrite)
+        with concurrency_limit(max_concurrency):
+            manager, obj, _ = await runtime.to_thread(
+                self._splitArtefactForm, source, external=False
+            )
 
-                else:
-                    # Ensure the directory that this object exists with
-                    os.makedirs(self.dirname(destinationAbspath), exist_ok=True)
-
-                # Get the object using the underlying manager implementation
-                manager._get(
-                    obj,
-                    destinationAbspath,
-                    callback=callback,
-                    modified_time=utils.timestampToFloatOrNone(modified_time),
-                    accessed_time=utils.timestampToFloatOrNone(accessed_time),
-                    worker_config=worker_config,
-                )
-
-                # Load the downloaded artefact from the local location and return
-                gottenArtefact = PartialArtefact(self.connect("FS"), destinationAbspath)
-
-            else:
+            if destination is None:
                 if not isinstance(obj, File):
                     raise exceptions.ArtefactTypeError(
                         f"Cannot get file bytes of {obj}"
                     )
-                gottenArtefact = manager._getBytes(obj, callback=callback)
+                return await manager._agetBytes(obj, callback=callback)
 
-            return gottenArtefact
+            localManager: Manager = self.connect("FS")
+            destinationAbspath = os.path.join(os.getcwd(), destination)
 
-        finally:
-            worker_config.conclude()
+            # Remove or raise issue for a local artefact at the location where the get is called
+            if os.path.exists(destinationAbspath):
+                await localManager.arm(destinationAbspath, recursive=overwrite)
+            else:
+                os.makedirs(self.dirname(destinationAbspath), exist_ok=True)
 
-    def _overwrite(
+            await manager._aget(
+                obj,
+                destinationAbspath,
+                callback=callback,
+                modified_time=utils.timestampToFloatOrNone(modified_time),
+                accessed_time=utils.timestampToFloatOrNone(accessed_time),
+            )
+
+            return PartialArtefact(localManager, destinationAbspath)
+
+    async def _aoverwrite(
         self,
         manager: Manager,
         artefact: ArtefactType | None,
         overwrite: bool,
         callback: AbstractCallback,
-        worker_config: WorkerPoolConfig,
     ):
+        """Prepare `artefact` to be overwritten - raise if not permitted, else remove it if the manager requires"""
 
         if artefact is None:
             return
@@ -1140,20 +1186,17 @@ class Manager(AbstractManager):
             if manager.SAFE_FILE_OVERWRITE:
                 return
         else:
-            if not overwrite and not artefact.isEmpty():
+            isEmpty = await get_runtime().to_thread(artefact.isEmpty)
+            if not overwrite and not isEmpty:
                 raise exceptions.OperationNotPermitted(
-                    "Cannot overwrite %s as it is not empty - pass overwrite=True"
+                    f"Cannot overwrite {artefact} as it is not empty - pass overwrite=True"
                 )
 
             if manager.SAFE_DIRECTORY_OVERWRITE:
                 return
 
-        return self.rm(
-            artefact,
-            recursive=overwrite,
-            callback=callback,
-            ignore_missing=True,
-            worker_config=worker_config,
+        await self.arm(
+            artefact, recursive=overwrite, callback=callback, ignore_missing=True
         )
 
     @overload
@@ -1170,9 +1213,8 @@ class Manager(AbstractManager):
         accessed_time: TimestampLike | None = None,
         content_type: str | None = None,
         storage_class: StorageClass | None = None,
-        worker_config: WorkerPoolConfig | None = None,
-    ) -> File:
-        pass
+        max_concurrency: int | None = None,
+    ) -> File: ...
 
     @overload
     def put(
@@ -1181,16 +1223,15 @@ class Manager(AbstractManager):
         destination: ArtefactOrPathLike,
         overwrite: bool = False,
         *,
+        callback: AbstractCallback = DefaultCallback(),
         tags: Metadata | None = None,
         metadata: Metadata | None = None,
-        callback: AbstractCallback = DefaultCallback(),
         modified_time: TimestampLike | None = None,
         accessed_time: TimestampLike | None = None,
         content_type: str | None = None,
         storage_class: StorageClass | None = None,
-        worker_config: WorkerPoolConfig | None = None,
-    ) -> Directory:
-        pass
+        max_concurrency: int | None = None,
+    ) -> Directory: ...
 
     @overload
     def put(
@@ -1199,16 +1240,15 @@ class Manager(AbstractManager):
         destination: ArtefactOrPathLike,
         overwrite: bool = False,
         *,
+        callback: AbstractCallback = DefaultCallback(),
         tags: Metadata | None = None,
         metadata: Metadata | None = None,
-        callback: AbstractCallback = DefaultCallback(),
         modified_time: TimestampLike | None = None,
         accessed_time: TimestampLike | None = None,
         content_type: str | None = None,
         storage_class: StorageClass | None = None,
-        worker_config: WorkerPoolConfig | None = None,
-    ) -> ArtefactType:
-        pass
+        max_concurrency: int | None = None,
+    ) -> ArtefactType: ...
 
     def put(
         self,
@@ -1216,14 +1256,14 @@ class Manager(AbstractManager):
         destination: ArtefactOrPathLike,
         overwrite: bool = False,
         *,
+        callback: AbstractCallback = DefaultCallback(),
         tags: Metadata | None = None,
         metadata: Metadata | None = None,
-        callback: AbstractCallback = DefaultCallback(),
         modified_time: TimestampLike | None = None,
         accessed_time: TimestampLike | None = None,
         content_type: str | None = None,
         storage_class: StorageClass | None = None,
-        worker_config: WorkerPoolConfig | None = None,
+        max_concurrency: int | None = None,
     ) -> ArtefactType:
         """Put a local artefact onto the remote at the location given.
 
@@ -1232,34 +1272,62 @@ class Manager(AbstractManager):
             destination (Artefact, str): The artefact of the location object or the path to destination.
             overwrite (bool) = False: Protection against overwritting directories
             *,
+            tags (Dict[str,str]): Tags to write with the file artefacts
             metadata (Dict[str,str]): A dictionary of metadata to write with the file artefact
             callback (AbstractCallback): A callback method to monitor file upload progress
             modified_time (Optional[datetime.datetime]): The modified time of the new artefact (if manager supports)
             accessed_time (Optional[datetime.datetime]): The accessed time of the new artefact (if manager supports)
+            max_concurrency (int): Cap on in-flight transfers for this call
 
         Returns:
-
+            Artefact: The artefact that was put
         """
+        return get_runtime().run(
+            self.aput(
+                source,
+                destination,
+                overwrite,
+                callback=callback,
+                tags=tags,
+                metadata=metadata,
+                modified_time=modified_time,
+                accessed_time=accessed_time,
+                content_type=content_type,
+                storage_class=storage_class,
+                max_concurrency=max_concurrency,
+            )
+        )
 
-        worker_config = worker_config or WorkerPoolConfig(shutdown=True)
+    async def aput(
+        self,
+        source: ArtefactOrPathLike | bytes,
+        destination: ArtefactOrPathLike,
+        overwrite: bool = False,
+        *,
+        callback: AbstractCallback = DefaultCallback(),
+        tags: Metadata | None = None,
+        metadata: Metadata | None = None,
+        modified_time: TimestampLike | None = None,
+        accessed_time: TimestampLike | None = None,
+        content_type: str | None = None,
+        storage_class: StorageClass | None = None,
+        max_concurrency: int | None = None,
+    ) -> ArtefactType:
+        """Async `put`"""
+        runtime = get_runtime()
 
-        try:
-            # Load in the information about the destination
+        with concurrency_limit(max_concurrency):
             destinationManager, destinationObj, destinationPath = (
-                self._splitArtefactForm(destination, require=False, external=False)
+                await runtime.to_thread(
+                    self._splitArtefactForm, destination, require=False, external=False
+                )
             )
 
-            # Note - we are not deleting the destination until after we have validated the source
             if isinstance(source, (bytes, bytearray, memoryview)):
-                self._overwrite(
-                    destinationManager,
-                    destinationObj,
-                    overwrite=overwrite,
-                    callback=callback,
-                    worker_config=worker_config,
+                await self._aoverwrite(
+                    destinationManager, destinationObj, overwrite, callback
                 )
-
-                putArtefact = destinationManager._putBytes(
+                return await destinationManager._aputBytes(
                     source,
                     destinationPath,
                     tags=tags,
@@ -1271,35 +1339,24 @@ class Manager(AbstractManager):
                     storage_class=storage_class,
                 )
 
-            else:
-                # Validate source before deleting destination
-                _, sourceObj, _ = self._splitArtefactForm(source)
+            # Validate source before deleting destination
+            _, sourceObj, _ = await runtime.to_thread(self._splitArtefactForm, source)
 
-                self._overwrite(
-                    destinationManager,
-                    destinationObj,
-                    overwrite=overwrite,
-                    callback=callback,
-                    worker_config=worker_config,
-                )
+            await self._aoverwrite(
+                destinationManager, destinationObj, overwrite, callback
+            )
 
-                putArtefact = destinationManager._put(
-                    sourceObj,
-                    destinationPath,
-                    tags=tags,
-                    metadata=metadata,
-                    callback=callback,
-                    modified_time=modified_time,
-                    accessed_time=accessed_time,
-                    content_type=content_type,
-                    storage_class=storage_class,
-                    worker_config=worker_config,
-                )
-
-            return putArtefact
-
-        finally:
-            worker_config.conclude()
+            return await destinationManager._aput(
+                sourceObj,
+                destinationPath,
+                tags=tags,
+                metadata=metadata,
+                callback=callback,
+                modified_time=modified_time,
+                accessed_time=accessed_time,
+                content_type=content_type,
+                storage_class=storage_class,
+            )
 
     def cp(
         self,
@@ -1314,7 +1371,7 @@ class Manager(AbstractManager):
         accessed_time: datetime.datetime | None = None,
         storage_class: StorageClass | None = None,
         content_type: str | None = None,
-        worker_config: WorkerPoolConfig | None = None,
+        max_concurrency: int | None = None,
     ) -> ArtefactType:
         """Copy the artefacts at the source location to the provided destination location. Overwriting items at the
         destination.
@@ -1322,77 +1379,58 @@ class Manager(AbstractManager):
         Args:
             source: source path or artefact
             destination: destination path or artefact
-            overwrite: Whether to overwrite directories my move
+            overwrite: Whether to overwrite directories
+            max_concurrency: Cap on in-flight transfers for this call
 
         Returns:
             Artefact: The destination artefact object
         """
-
-        worker_config = worker_config or WorkerPoolConfig(shutdown=True)
-
-        try:
-            log.debug("copying %s into %s", source, destination)
-
-            # Load the source object that is to be copied
-            sourceManager, sourceObj, _ = self._splitArtefactForm(
-                source, external=False
-            )
-            destinationManager, destinationObj, destinationPath = (
-                self._splitArtefactForm(destination, require=False, external=False)
-            )
-
-            # Prevent the overwriting of a directory without permission
-            self._overwrite(
-                destinationManager,
-                destinationObj,
-                overwrite=overwrite,
+        return get_runtime().run(
+            self.acp(
+                source,
+                destination,
+                overwrite,
                 callback=callback,
-                worker_config=worker_config,
+                tags=tags,
+                metadata=metadata,
+                modified_time=modified_time,
+                accessed_time=accessed_time,
+                storage_class=storage_class,
+                content_type=content_type,
+                max_concurrency=max_concurrency,
             )
+        )
 
-            # Check if the source and destination are from the same manager class
-            # TODO it may not be possible to copy from one manager of the same type to another manager of the same type
-            # but be possible to copy within a manager - need more dials for this.
-            if (
-                type(sourceManager) == type(destinationManager)
-                and not sourceManager.ISOLATED
-            ):
-                copiedArtefact = destinationManager._cp(
-                    sourceObj,
-                    destinationPath,
-                    callback=callback,
-                    tags=tags,
-                    metadata=metadata,
-                    modified_time=utils.timestampToFloatOrNone(modified_time),
-                    accessed_time=utils.timestampToFloatOrNone(accessed_time),
-                    storage_class=storage_class,
-                    content_type=content_type,
-                    worker_config=worker_config,
-                )
-
-            else:
-                log.warning(
-                    "Cannot perform copy on manager - defaulting to put for %s->%s",
-                    source,
-                    destination,
-                )
-                copiedArtefact = destinationManager._put(
-                    sourceObj,
-                    destinationPath,
-                    callback=callback,
-                    tags=tags,
-                    metadata=metadata,
-                    modified_time=utils.timestampToFloatOrNone(modified_time),
-                    accessed_time=utils.timestampToFloatOrNone(accessed_time),
-                    storage_class=storage_class,
-                    content_type=content_type,
-                    worker_config=worker_config,
-                )
-
-            return copiedArtefact
-
-        finally:
-            worker_config.conclude()
+    async def acp(
+        self,
+        source: ArtefactOrPathLike,
+        destination: ArtefactOrPathLike,
+        overwrite: bool = False,
+        *,
+        callback: AbstractCallback = DefaultCallback(),
+        tags: Metadata | None = None,
+        metadata: Metadata | None = None,
+        modified_time: datetime.datetime | None = None,
+        accessed_time: datetime.datetime | None = None,
+        storage_class: StorageClass | None = None,
+        content_type: str | None = None,
+        max_concurrency: int | None = None,
+    ) -> ArtefactType:
+        """Async `cp`"""
+        return await self._transfer(
+            source,
+            destination,
+            overwrite,
+            move=False,
+            callback=callback,
+            tags=tags,
+            metadata=metadata,
+            modified_time=modified_time,
+            accessed_time=accessed_time,
+            storage_class=storage_class,
+            content_type=content_type,
+            max_concurrency=max_concurrency,
+        )
 
     def mv(
         self,
@@ -1407,78 +1445,130 @@ class Manager(AbstractManager):
         modified_time: datetime.datetime | None = None,
         accessed_time: datetime.datetime | None = None,
         storage_class: StorageClass | None = None,
-        worker_config: WorkerPoolConfig | None = None,
+        max_concurrency: int | None = None,
     ) -> ArtefactType:
-        """Copy the artefacts at the source location to the provided destination location. Overwriting items at the
-        destination.
+        """Move the artefacts at the source location to the provided destination location. Overwriting items at the
+        destination. The source is only removed once everything has been written to the destination.
 
         Args:
             source: source path or artefact
             destination: destination path or artefact
-            overwrite: Whether to overwrite directories my move
+            overwrite: Whether to overwrite directories
+            max_concurrency: Cap on in-flight transfers for this call
 
         Returns:
-            Artefact: The destination artefact object (source object updated if source was on manager originally)
+            Artefact: The destination artefact object
         """
+        return get_runtime().run(
+            self.amv(
+                source,
+                destination,
+                overwrite,
+                callback=callback,
+                tags=tags,
+                metadata=metadata,
+                content_type=content_type,
+                modified_time=modified_time,
+                accessed_time=accessed_time,
+                storage_class=storage_class,
+                max_concurrency=max_concurrency,
+            )
+        )
 
-        worker_config = worker_config or WorkerPoolConfig(shutdown=True)
+    async def amv(
+        self,
+        source: ArtefactOrPathLike,
+        destination: ArtefactOrPathLike,
+        overwrite: bool = False,
+        *,
+        callback: AbstractCallback = DefaultCallback(),
+        tags: Metadata | None = None,
+        metadata: Metadata | None = None,
+        content_type: str | None = None,
+        modified_time: datetime.datetime | None = None,
+        accessed_time: datetime.datetime | None = None,
+        storage_class: StorageClass | None = None,
+        max_concurrency: int | None = None,
+    ) -> ArtefactType:
+        """Async `mv`"""
+        return await self._transfer(
+            source,
+            destination,
+            overwrite,
+            move=True,
+            callback=callback,
+            tags=tags,
+            metadata=metadata,
+            modified_time=modified_time,
+            accessed_time=accessed_time,
+            storage_class=storage_class,
+            content_type=content_type,
+            max_concurrency=max_concurrency,
+        )
 
-        try:
-            # Load the source object that is to be copied
-            sourceManager, sourceObj, _ = self._splitArtefactForm(
-                source, external=False
+    async def _transfer(
+        self,
+        source: ArtefactOrPathLike,
+        destination: ArtefactOrPathLike,
+        overwrite: bool,
+        *,
+        move: bool,
+        callback: AbstractCallback,
+        tags: Metadata | None,
+        metadata: Metadata | None,
+        modified_time: TimestampLike | None,
+        accessed_time: TimestampLike | None,
+        storage_class: StorageClass | None,
+        content_type: str | None,
+        max_concurrency: int | None,
+    ) -> ArtefactType:
+        """Shared implementation of `acp` and `amv`"""
+        runtime = get_runtime()
+
+        with concurrency_limit(max_concurrency):
+            sourceManager, sourceObj, _ = await runtime.to_thread(
+                self._splitArtefactForm, source, external=False
             )
             destinationManager, destinationObj, destinationPath = (
-                self._splitArtefactForm(destination, require=False, external=False)
+                await runtime.to_thread(
+                    self._splitArtefactForm, destination, require=False, external=False
+                )
             )
 
             # Prevent the overwriting of a directory without permission
-            self._overwrite(
-                destinationManager,
-                destinationObj,
-                overwrite=overwrite,
-                callback=callback,
-                worker_config=worker_config,
+            await self._aoverwrite(
+                destinationManager, destinationObj, overwrite, callback
             )
 
-            # Check if the source and destination are from the same manager class
+            kwargs = {
+                "callback": callback,
+                "tags": tags,
+                "metadata": metadata,
+                "modified_time": utils.timestampToFloatOrNone(modified_time),
+                "accessed_time": utils.timestampToFloatOrNone(accessed_time),
+                "storage_class": storage_class,
+                "content_type": content_type,
+            }
+
+            # Managers of the same type can transfer between themselves without downloading the data
             if (
                 type(sourceManager) == type(destinationManager)
                 and not sourceManager.ISOLATED
             ):
-                movedArtefact = destinationManager._mv(
-                    sourceObj,
-                    destinationPath,
-                    callback=callback,
-                    tags=tags,
-                    metadata=metadata,
-                    modified_time=utils.timestampToFloatOrNone(modified_time),
-                    accessed_time=utils.timestampToFloatOrNone(accessed_time),
-                    storage_class=storage_class,
-                    content_type=content_type,
-                    worker_config=worker_config or WorkerPoolConfig(shutdown=True),
+                method = destinationManager._amv if move else destinationManager._acp
+                return await method(sourceObj, destinationPath, **kwargs)
+
+            if move:
+                return await destinationManager._aput(
+                    sourceObj, destinationPath, delete_source=True, **kwargs
                 )
 
-            else:
-                # Moving between manager types - put the object and then delete the old one
-                movedArtefact = destinationManager._put(
-                    sourceObj,
-                    destinationPath,
-                    callback=callback,
-                    tags=tags,
-                    metadata=metadata,
-                    modified_time=utils.timestampToFloatOrNone(modified_time),
-                    accessed_time=utils.timestampToFloatOrNone(accessed_time),
-                    storage_class=storage_class,
-                    worker_config=worker_config,
-                    content_type=content_type,
-                    delete_source=True,
-                )
-
-            return movedArtefact
-
-        finally:
-            worker_config.conclude()
+            log.warning(
+                "Cannot perform copy on manager - defaulting to put for %s->%s",
+                source,
+                destination,
+            )
+            return await destinationManager._aput(sourceObj, destinationPath, **kwargs)
 
     def rm(
         self,
@@ -1486,19 +1576,53 @@ class Manager(AbstractManager):
         recursive: bool = False,
         callback: AbstractCallback = DefaultCallback(),
         ignore_missing: bool = False,
-        worker_config: WorkerPoolConfig | None = None,
+        max_concurrency: int | None = None,
     ) -> None:
         """Remove an artefact from the manager using the artefact object or its relative path. If its a directory,
         remove it if it is empty, or all of its contents if recursive has been set to true.
 
         Args:
-            artefact (ArtefactOrPathLike): the object which is to be deleted
+            artefacts (ArtefactOrPathLike): the objects which are to be deleted
             recursive (bool) = False: whether to accept the deletion of a directory which has contents
+            ignore_missing (bool) = False: don't raise for artefacts that do not exist
+            max_concurrency: Cap on in-flight deletes for this call
         """
+        return get_runtime().run(
+            self.arm(
+                *artefacts,
+                recursive=recursive,
+                callback=callback,
+                ignore_missing=ignore_missing,
+                max_concurrency=max_concurrency,
+            )
+        )
 
-        worker_config = worker_config or WorkerPoolConfig(shutdown=True)
+    async def arm(
+        self,
+        *artefacts: ArtefactOrPathLike | list[ArtefactOrPathLike],
+        recursive: bool = False,
+        callback: AbstractCallback = DefaultCallback(),
+        ignore_missing: bool = False,
+        max_concurrency: int | None = None,
+    ) -> None:
+        """Async `rm`"""
+        with concurrency_limit(max_concurrency):
+            groupedDeletes = await get_runtime().to_thread(
+                self._groupDeletes, artefacts, recursive, ignore_missing
+            )
 
-        # For each of the managers groups created to delete the items
+            async with TaskPool() as pool:
+                for manager, group in groupedDeletes.items():
+                    await pool.spawn(manager._arm, *group, callback=callback)
+
+    def _groupDeletes(
+        self,
+        artefacts: tuple[ArtefactOrPathLike | list[ArtefactOrPathLike], ...],
+        recursive: bool,
+        ignore_missing: bool,
+    ) -> dict[Self, list[str]]:
+        """Validate the targets of an `rm` and group their paths by the manager that will delete them."""
+
         groupedDeletes: dict[Self, list[str]] = {}
 
         for artefactOrGroup in artefacts:
@@ -1522,140 +1646,7 @@ class Manager(AbstractManager):
 
                 groupedDeletes.setdefault(manager, []).append(path)
 
-        try:
-            for manager, group in groupedDeletes.items():
-                manager._rm(*group, callback=callback, worker_config=worker_config)
-
-        finally:
-            worker_config.conclude()
-
-    def _sync(
-        self,
-        sourceManager: Manager,
-        sourceObj: ArtefactType,
-        destinationManager: Manager,
-        destinationObj: ArtefactType | str,
-        delete: bool,
-        check_modified_times: bool,
-        artefact_comparator: typing.Callable[[File, File], bool] | None,
-        callback: AbstractCallback,
-        overwrite: bool,
-        sync_method: Callable,
-        sync_arguments: dict[str, Any],
-        worker_config: WorkerPoolConfig,
-    ) -> ArtefactType:
-
-        callback.reviewing(1)
-
-        if isinstance(destinationObj, str):
-            # The destination doesn't exist - sync the entire source
-
-            sync_method(sourceObj, destinationObj, **sync_arguments)
-
-        elif isinstance(destinationObj, File):
-            if isinstance(sourceObj, Directory):
-                # The source is a directory - we simply replace the file
-                destinationManager._rm(
-                    destinationObj.path, callback=callback, worker_config=worker_config
-                )
-                sync_method(sourceObj, destinationObj.path, **sync_arguments)
-
-            elif (
-                not check_modified_times
-                or destinationObj.modifiedTime < sourceObj.modifiedTime
-            ) and (
-                artefact_comparator is None
-                or not artefact_comparator(sourceObj, destinationObj)
-            ):
-                if not destinationManager.SAFE_FILE_OVERWRITE:
-                    destinationManager._rm(
-                        destinationObj.path,
-                        callback=callback,
-                        worker_config=worker_config,
-                    )
-
-                sync_method(sourceObj, destinationObj.path, **sync_arguments)
-
-            else:
-                log.debug("%s already synced", destinationObj)
-
-        else:
-            # Desintation object is a dictionary
-            if isinstance(sourceObj, File):
-                # We are trying to sync a file to a directory - this is a put
-
-                if not overwrite:
-                    raise exceptions.OperationNotPermitted(
-                        f"During sync operation - cannot overwrite directory [{destinationObj}] with file [{sourceObj}] as overwrite has not been set to true"
-                    )
-
-                if not destinationManager.SAFE_DIRECTORY_OVERWRITE:
-                    destinationManager._rm(
-                        destinationObj.path,
-                        callback=callback,
-                        worker_config=worker_config,
-                    )
-
-                sync_method(sourceObj, destinationObj.path, **sync_arguments)
-
-            else:
-                # Syncing a source directory to a destination directory
-                destinationMap = {
-                    artefact.basename: artefact
-                    for artefact in destinationManager.ls(destinationObj)
-                }
-
-                # Recursively fill in destination at this recursion level
-                for artefact in sourceManager.iterls(sourceObj):
-                    if artefact.basename in destinationMap:
-                        self._sync(
-                            sourceManager,
-                            artefact,
-                            destinationManager,
-                            destinationMap.pop(artefact.basename),
-                            check_modified_times=check_modified_times,
-                            artefact_comparator=artefact_comparator,
-                            delete=delete,
-                            callback=callback,
-                            overwrite=overwrite,
-                            worker_config=worker_config,
-                            sync_method=sync_method,
-                            sync_arguments=sync_arguments,
-                        )
-
-                    else:
-                        callback.reviewing(1)
-
-                        sync_method(
-                            artefact,
-                            destinationManager.join(
-                                destinationObj.path, artefact.basename
-                            ),
-                            **sync_arguments,
-                        )
-
-                        callback.reviewed(artefact.path)
-
-                # Any remaining destionation objects were not targets of sync - delete if argument passed
-                if delete:
-                    callback.reviewing(len(destinationMap))
-
-                    delete_targets = [
-                        artefact.path for artefact in destinationMap.values()
-                    ]
-
-                    destinationManager._rm(
-                        *delete_targets, callback=callback, worker_config=worker_config
-                    )
-
-                    callback.reviewed(len(destinationMap))
-
-        callback.reviewed(sourceObj.path)
-        worker_config.conclude()
-        return PartialArtefact(
-            destinationManager,
-            destinationObj if isinstance(destinationObj, str) else destinationObj.path,
-        )
+        return groupedDeletes
 
     def sync(
         self,
@@ -1672,8 +1663,8 @@ class Manager(AbstractManager):
         modified_time: datetime.datetime | None = None,
         accessed_time: datetime.datetime | None = None,
         overwrite: bool = False,
-        worker_config: WorkerPoolConfig | None = None,
         callback: AbstractCallback = DefaultCallback(),
+        max_concurrency: int | None = None,
     ) -> ArtefactType:
         """Put artefacts from the source location into the destination location if they have more recently been edited.
 
@@ -1684,91 +1675,225 @@ class Manager(AbstractManager):
                 the source.
             check_modified_times (bool): Prevent sync even if digest is different, if destination is newer than source
             artefact_comparator: (Callable): Callable used to compare a source and destination object, Should return True when items are equal (which will mean that there is no action to perform)
+            max_concurrency: Cap on in-flight transfers for this call
 
         Raises:
             ArtefactNotFound: In the event that the source directory doesn't exist
         """
+        return get_runtime().run(
+            self.async_sync(
+                source,
+                destination,
+                delete=delete,
+                check_modified_times=check_modified_times,
+                artefact_comparator=artefact_comparator,
+                content_type=content_type,
+                storage_class=storage_class,
+                tags=tags,
+                metadata=metadata,
+                modified_time=modified_time,
+                accessed_time=accessed_time,
+                overwrite=overwrite,
+                callback=callback,
+                max_concurrency=max_concurrency,
+            )
+        )
+
+    async def async_sync(
+        self,
+        source: File | Directory | str,
+        destination: ArtefactOrPathLike,
+        *,
+        delete: bool = False,
+        check_modified_times: bool = True,
+        artefact_comparator: typing.Callable[[File, File], bool] | None = None,
+        content_type: str | None = None,
+        storage_class: StorageClass | None = None,
+        tags: Metadata | None = None,
+        metadata: Metadata | None = None,
+        modified_time: datetime.datetime | None = None,
+        accessed_time: datetime.datetime | None = None,
+        overwrite: bool = False,
+        callback: AbstractCallback = DefaultCallback(),
+        max_concurrency: int | None = None,
+    ) -> ArtefactType:
+        """Async `sync`"""
+        runtime = get_runtime()
 
         if not check_modified_times and artefact_comparator is None:
             log.warning(
                 f"You are running a sync command with no condition checking at all between {source} and {destination}"
             )
 
-        # Fetch the source object
-        sourceManager, sourceObj, _ = self._splitArtefactForm(
-            source, require=True, external=False
-        )
+        with concurrency_limit(max_concurrency):
+            sourceManager, sourceObj, _ = await runtime.to_thread(
+                self._splitArtefactForm, source, require=True, external=False
+            )
+            destinationManager, destinationObj, destinationPath = (
+                await runtime.to_thread(
+                    self._splitArtefactForm, destination, require=False
+                )
+            )
 
-        # Fetch the destination object
-        destinationManager, destinationObj, destinationPath = self._splitArtefactForm(
-            destination, require=False
-        )
+            if destinationObj is None:
+                log.warning(
+                    "Syncing: Destination=%s doesn't exist therefore putting entire source=%s",
+                    destinationPath,
+                    sourceObj,
+                )
+                return await destinationManager.aput(
+                    source,
+                    destinationPath,
+                    overwrite=overwrite,
+                    callback=callback,
+                    tags=tags,
+                    metadata=metadata,
+                    modified_time=modified_time,
+                    accessed_time=accessed_time,
+                    storage_class=storage_class,
+                )
 
-        if destinationObj is None:
-            log.warning(
-                "Syncing: Destination=%s doesn't exist therefore putting entire source=%s",
-                destinationPath,
+            if (
+                type(sourceManager) == type(destinationManager)
+                and not sourceManager.ISOLATED
+            ):
+                method = destinationManager._acp
+            else:
+                method = destinationManager._aput
+
+            arguments = {
+                "tags": tags,
+                "metadata": metadata,
+                "modified_time": utils.timestampToFloatOrNone(modified_time),
+                "accessed_time": utils.timestampToFloatOrNone(accessed_time),
+                "storage_class": storage_class,
+                "callback": callback,
+                "content_type": content_type,
+            }
+
+            async def transfer(artefact: ArtefactType, path: str, replace: bool):
+                if replace:
+                    await destinationManager._arm(path, callback=callback)
+                await method(artefact, path, **arguments)
+
+            async with TaskPool() as pool:
+                await self._asyncTree(
+                    pool,
+                    sourceManager,
+                    sourceObj,
+                    destinationManager,
+                    destinationObj,
+                    transfer=transfer,
+                    delete=delete,
+                    check_modified_times=check_modified_times,
+                    artefact_comparator=artefact_comparator,
+                    callback=callback,
+                    overwrite=overwrite,
+                )
+
+            return PartialArtefact(destinationManager, destinationObj.path)
+
+    async def _asyncTree(
+        self,
+        pool: TaskPool,
+        sourceManager: Manager,
+        sourceObj: ArtefactType,
+        destinationManager: Manager,
+        destinationObj: ArtefactType,
+        *,
+        transfer: typing.Callable[[ArtefactType, str, bool], typing.Awaitable[None]],
+        delete: bool,
+        check_modified_times: bool,
+        artefact_comparator: typing.Callable[[File, File], bool] | None,
+        callback: AbstractCallback,
+        overwrite: bool,
+    ):
+        """Compare source against an existing destination, scheduling transfers/deletes on `pool` for differences"""
+
+        callback.reviewing(1)
+
+        if isinstance(destinationObj, File):
+            if isinstance(sourceObj, Directory):
+                # The source is a directory - we simply replace the file
+                await pool.spawn(transfer, sourceObj, destinationObj.path, True)
+
+            elif (
+                not check_modified_times
+                or destinationObj.modifiedTime < sourceObj.modifiedTime
+            ) and (
+                artefact_comparator is None
+                or not await get_runtime().to_thread(
+                    artefact_comparator, sourceObj, destinationObj
+                )
+            ):
+                await pool.spawn(
+                    transfer,
+                    sourceObj,
+                    destinationObj.path,
+                    not destinationManager.SAFE_FILE_OVERWRITE,
+                )
+
+            else:
+                log.debug("%s already synced", destinationObj)
+
+        elif isinstance(sourceObj, File):
+            # We are trying to sync a file to a directory - this is a put
+            if not overwrite:
+                raise exceptions.OperationNotPermitted(
+                    f"During sync operation - cannot overwrite directory [{destinationObj}] with file [{sourceObj}] as overwrite has not been set to true"
+                )
+
+            await pool.spawn(
+                transfer,
                 sourceObj,
+                destinationObj.path,
+                not destinationManager.SAFE_DIRECTORY_OVERWRITE,
             )
-            return destinationManager.put(
-                source,
-                destinationPath,
-                overwrite=overwrite,
-                callback=callback,
-                tags=tags,
-                metadata=metadata,
-                modified_time=modified_time,
-                accessed_time=accessed_time,
-                storage_class=storage_class,
-                worker_config=worker_config,
-            )
-
-        # Setup the worker_pool config
-        worker_config = worker_config or WorkerPoolConfig(shutdown=True)
-        extended_config = worker_config.extend()
-
-        if (
-            type(sourceManager) == type(destinationManager)
-            and not sourceManager.ISOLATED
-        ):
-            sync_method = destinationManager._cp
 
         else:
-            sync_method = destinationManager._put
+            # Syncing a source directory to a destination directory
+            destinationMap = {
+                artefact.basename: artefact
+                async for artefact in destinationManager.aiterls(destinationObj)
+            }
 
-        sync_arguments = {
-            "tags": tags,
-            "metadata": metadata,
-            "modified_time": utils.timestampToFloatOrNone(modified_time),
-            "accessed_time": utils.timestampToFloatOrNone(accessed_time),
-            "storage_class": storage_class,
-            "overwrite": overwrite,
-            "callback": callback,
-            "content_type": content_type,
-            "worker_config": extended_config,
-        }
+            async for artefact in sourceManager.aiterls(sourceObj):
+                if artefact.basename in destinationMap:
+                    await self._asyncTree(
+                        pool,
+                        sourceManager,
+                        artefact,
+                        destinationManager,
+                        destinationMap.pop(artefact.basename),
+                        transfer=transfer,
+                        delete=delete,
+                        check_modified_times=check_modified_times,
+                        artefact_comparator=artefact_comparator,
+                        callback=callback,
+                        overwrite=overwrite,
+                    )
 
-        try:
-            return self._sync(
-                sourceManager,
-                sourceObj,
-                destinationManager,
-                (destinationObj if destinationObj is not None else destinationPath),
-                delete,
-                check_modified_times,
-                artefact_comparator,
-                callback=callback,
-                overwrite=overwrite,
-                sync_method=sync_method,
-                sync_arguments=sync_arguments,
-                worker_config=extended_config,
-            )
-        except:
-            worker_config.conclude(cancel=True)
-            raise
+                else:
+                    callback.reviewing(1)
+                    await pool.spawn(
+                        transfer,
+                        artefact,
+                        destinationManager.join(destinationObj.path, artefact.basename),
+                        False,
+                    )
+                    callback.reviewed(artefact.path)
 
-        finally:
-            worker_config.conclude()
+            # Any remaining destination objects were not targets of sync - delete if argument passed
+            if delete and destinationMap:
+                callback.reviewing(len(destinationMap))
+                await pool.spawn(
+                    destinationManager._arm,
+                    *[artefact.path for artefact in destinationMap.values()],
+                    callback=callback,
+                )
+                callback.reviewed(len(destinationMap))
+
+        callback.reviewed(sourceObj.path)
 
     def iterls(
         self,
@@ -1777,7 +1902,6 @@ class Manager(AbstractManager):
         *,
         ignore_missing: bool = False,
         include_metadata: bool = False,
-        worker_config: WorkerPoolConfig | None = None,
     ) -> typing.Generator[ArtefactType]:
         """List contents of the directory path/artefact given.
 
@@ -1790,26 +1914,44 @@ class Manager(AbstractManager):
         Returns:
             {Artefact}: The artefact objects which are within the directory
         """
-        # Convert the incoming artefact reference - require that the object exist and that it is a directory
         try:
-            manager, artobj, artPath = self._splitArtefactForm(artefact, external=False)
-            if not isinstance(artobj, Directory):
-                raise TypeError(f"Cannot perform ls action on File artefact: {artobj}")
-
+            manager, artPath = self._lsTarget(artefact)
         except exceptions.ArtefactNotFound:
             if ignore_missing:
                 return
             raise
 
-        # Yield the contents of the directory
-        worker_config = worker_config or WorkerPoolConfig(shutdown=True)
         yield from manager._ls(
-            artPath,
-            recursive=recursive,
-            include_metadata=include_metadata,
-            worker_config=worker_config,
+            artPath, recursive=recursive, include_metadata=include_metadata
         )
-        worker_config.conclude()
+
+    async def aiterls(
+        self,
+        artefact: Directory | str | None = None,
+        recursive: bool = False,
+        *,
+        ignore_missing: bool = False,
+        include_metadata: bool = False,
+    ) -> typing.AsyncIterator[ArtefactType]:
+        """Async `iterls`"""
+        try:
+            manager, artPath = await get_runtime().to_thread(self._lsTarget, artefact)
+        except exceptions.ArtefactNotFound:
+            if ignore_missing:
+                return
+            raise
+
+        async for item in manager._als(
+            artPath, recursive=recursive, include_metadata=include_metadata
+        ):
+            yield item
+
+    def _lsTarget(self, artefact: Directory | str | None) -> tuple[Self, str]:
+        """Resolve the directory to list - raising if it is a file or missing"""
+        manager, artobj, artPath = self._splitArtefactForm(artefact, external=False)
+        if not isinstance(artobj, Directory):
+            raise TypeError(f"Cannot perform ls action on File artefact: {artobj}")
+        return manager, artPath
 
     def ls(
         self,
@@ -1818,7 +1960,6 @@ class Manager(AbstractManager):
         *,
         ignore_missing: bool = False,
         include_metadata: bool = False,
-        worker_config: WorkerPoolConfig | None = None,
     ) -> set[File | Directory]:
         """List contents of the directory path/artefact given.
 
@@ -1836,9 +1977,27 @@ class Manager(AbstractManager):
                 recursive,
                 ignore_missing=ignore_missing,
                 include_metadata=include_metadata,
-                worker_config=worker_config,
             )
         )
+
+    async def als(
+        self,
+        art: Directory | str | None = None,
+        recursive: bool = False,
+        *,
+        ignore_missing: bool = False,
+        include_metadata: bool = False,
+    ) -> set[File | Directory]:
+        """Async `ls`"""
+        return {
+            artefact
+            async for artefact in self.aiterls(
+                art,
+                recursive,
+                ignore_missing=ignore_missing,
+                include_metadata=include_metadata,
+            )
+        }
 
     def mkdir(
         self, path: str, ignore_exists: bool = True, overwrite: bool = False

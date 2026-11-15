@@ -23,7 +23,6 @@ from ..artefacts import Artefact, ArtefactType, Directory, File, PartialArtefact
 from ..callbacks import AbstractCallback
 from ..manager import AbstractCommandLineConfig, RemoteManager
 from ..types import HashingAlgorithm
-from ..worker_config import WorkerPoolConfig
 
 logger = logging.getLogger(__name__)
 
@@ -345,7 +344,6 @@ class Kubernetes(RemoteManager):
         destination: str,
         /,
         callback: AbstractCallback,
-        worker_config: WorkerPoolConfig,
         modified_time: float | None,
         accessed_time: float | None,
     ):

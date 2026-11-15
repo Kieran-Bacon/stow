@@ -2,15 +2,14 @@ from __future__ import annotations
 
 import urllib.parse
 from abc import abstractmethod
-from typing import Any, Generator
-
-from typing_extensions import Self
+from collections.abc import AsyncIterator, Generator
+from typing import Any, Self
 
 from ..artefacts import Artefact, ArtefactOrPathLike, ArtefactType, File, Metadata
 from ..callbacks import AbstractCallback
+from ..runtime import get_runtime, iterate_in_thread
 from ..storage_classes import StorageClass
 from ..types import HashingAlgorithm, TimestampLike
-from ..worker_config import WorkerPoolConfig
 
 
 class AbstractManager:
@@ -142,7 +141,6 @@ class AbstractManager:
         destination: str,
         /,
         callback: AbstractCallback,
-        worker_config: WorkerPoolConfig,
         modified_time: float | None,
         accessed_time: float | None,
     ):
@@ -187,7 +185,6 @@ class AbstractManager:
         accessed_time: TimestampLike | None,
         content_type: str | None,
         storage_class: StorageClass | None,
-        worker_config: WorkerPoolConfig,
         delete_source: bool = False,
     ) -> ArtefactType:
         """Put the local filesystem object onto the underlying manager implementation using the absolute paths given.
@@ -237,7 +234,6 @@ class AbstractManager:
         destination: str,
         /,
         callback: AbstractCallback,
-        worker_config: WorkerPoolConfig,
         tags: Metadata | None,
         metadata: Metadata | None,
         modified_time: float | None,
@@ -265,7 +261,6 @@ class AbstractManager:
         destination: str,
         /,
         callback: AbstractCallback,
-        worker_config: WorkerPoolConfig,
         tags: Metadata | None,
         metadata: Metadata | None,
         modified_time: float | None,
@@ -296,7 +291,6 @@ class AbstractManager:
         recursive: bool = False,
         *,
         include_metadata: bool = False,
-        worker_config: WorkerPoolConfig | None = None,
     ) -> Generator[ArtefactType, None, None]:
         """List all artefacts that are present at the directory objects location and add them into the manager.
 
@@ -331,7 +325,6 @@ class AbstractManager:
         self,
         *artefact: str,
         callback: AbstractCallback,
-        worker_config: WorkerPoolConfig,
     ):
         """Delete the underlying artefact data on the manager.
 
@@ -341,6 +334,170 @@ class AbstractManager:
         Args:
             artefact: The artefact on the manager to be deleted
         """
+
+    # ------------------------------------------------------------------------------------------------------ async API
+    # stow calls these async methods. Their defaults run the synchronous methods above on stow's I/O thread pool, so a
+    # simple backend only needs to implement the sync methods. Override them with native implementations (fanning out
+    # with `stow.runtime.TaskPool`) where the backend can do better. An override must not return until every piece of
+    # work it started has finished.
+
+    async def _aget(
+        self,
+        source: Artefact,
+        destination: str,
+        /,
+        *,
+        callback: AbstractCallback,
+        modified_time: float | None,
+        accessed_time: float | None,
+    ) -> None:
+        """Async `_get`"""
+        await get_runtime().to_thread(
+            self._get,
+            source,
+            destination,
+            callback=callback,
+            modified_time=modified_time,
+            accessed_time=accessed_time,
+        )
+
+    async def _agetBytes(self, source: File, /, *, callback: AbstractCallback) -> bytes:
+        """Async `_getBytes`"""
+        return await get_runtime().to_thread(self._getBytes, source, callback=callback)
+
+    async def _aput(
+        self,
+        source: Artefact,
+        destination: str,
+        /,
+        *,
+        callback: AbstractCallback,
+        tags: Metadata | None,
+        metadata: Metadata | None,
+        modified_time: TimestampLike | None,
+        accessed_time: TimestampLike | None,
+        content_type: str | None,
+        storage_class: StorageClass | None,
+        delete_source: bool = False,
+    ) -> ArtefactType:
+        """Async `_put`. With `delete_source`, the source is removed once all of it has been written."""
+        artefact = await get_runtime().to_thread(
+            self._put,
+            source,
+            destination,
+            callback=callback,
+            tags=tags,
+            metadata=metadata,
+            modified_time=modified_time,
+            accessed_time=accessed_time,
+            content_type=content_type,
+            storage_class=storage_class,
+        )
+
+        if delete_source:
+            await source._manager._arm(source.path, callback=callback)
+
+        return artefact
+
+    async def _aputBytes(
+        self,
+        fileBytes: bytes,
+        destination: str,
+        *,
+        callback: AbstractCallback,
+        tags: Metadata | None,
+        metadata: Metadata | None,
+        modified_time: float | None,
+        accessed_time: float | None,
+        content_type: str | None,
+        storage_class: StorageClass | None,
+    ) -> File:
+        """Async `_putBytes`"""
+        return await get_runtime().to_thread(
+            self._putBytes,
+            fileBytes,
+            destination,
+            callback=callback,
+            tags=tags,
+            metadata=metadata,
+            modified_time=modified_time,
+            accessed_time=accessed_time,
+            content_type=content_type,
+            storage_class=storage_class,
+        )
+
+    async def _acp(
+        self,
+        source: Artefact,
+        destination: str,
+        /,
+        *,
+        callback: AbstractCallback,
+        tags: Metadata | None,
+        metadata: Metadata | None,
+        modified_time: float | None,
+        accessed_time: float | None,
+        content_type: str | None,
+        storage_class: StorageClass | None,
+    ) -> ArtefactType:
+        """Async `_cp`"""
+        return await get_runtime().to_thread(
+            self._cp,
+            source,
+            destination,
+            callback=callback,
+            tags=tags,
+            metadata=metadata,
+            modified_time=modified_time,
+            accessed_time=accessed_time,
+            content_type=content_type,
+            storage_class=storage_class,
+        )
+
+    async def _amv(
+        self,
+        source: Artefact,
+        destination: str,
+        /,
+        *,
+        callback: AbstractCallback,
+        tags: Metadata | None,
+        metadata: Metadata | None,
+        modified_time: float | None,
+        accessed_time: float | None,
+        content_type: str | None,
+        storage_class: StorageClass | None,
+    ) -> ArtefactType:
+        """Async `_mv`"""
+        return await get_runtime().to_thread(
+            self._mv,
+            source,
+            destination,
+            callback=callback,
+            tags=tags,
+            metadata=metadata,
+            modified_time=modified_time,
+            accessed_time=accessed_time,
+            content_type=content_type,
+            storage_class=storage_class,
+        )
+
+    async def _arm(self, *artefacts: str, callback: AbstractCallback) -> None:
+        """Async `_rm`"""
+        await get_runtime().to_thread(self._rm, *artefacts, callback=callback)
+
+    async def _als(
+        self,
+        directory: str,
+        recursive: bool = False,
+        *,
+        include_metadata: bool = False,
+    ) -> AsyncIterator[ArtefactType]:
+        """Async `_ls`"""
+        async for artefact in iterate_in_thread(
+            self._ls(directory, recursive, include_metadata=include_metadata), 256
+        ):
+            yield artefact
 
     @abstractmethod
     def _digest(self, file: File, algorithm: HashingAlgorithm):

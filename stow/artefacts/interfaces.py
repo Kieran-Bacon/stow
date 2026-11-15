@@ -7,7 +7,6 @@ import typing
 from typing import (
     IO,
     Any,
-    Generator,
     overload,
 )
 
@@ -15,7 +14,6 @@ from ..callbacks import AbstractCallback, DefaultCallback
 from ..localiser import Localiser
 from ..storage_classes import StorageClassInterface
 from ..types import HashingAlgorithm, StrOrPathLike, TimestampLike
-from ..worker_config import WorkerPoolConfig
 
 Artefact = typing.TypeVar("Artefact", bound=os.PathLike)
 
@@ -42,7 +40,6 @@ class ManagerInterface:
         path: StrOrPathLike,
         *,
         callback: AbstractCallback = DefaultCallback(),
-        worker_config: WorkerPoolConfig | None = None,
     ): ...
 
     def get_tags(self, artefact: os.PathLike) -> dict[str, Any]: ...
@@ -91,7 +88,6 @@ class ManagerInterface:
         callback: AbstractCallback = DefaultCallback(),
         modified_time: TimestampLike | None = None,
         accessed_time: TimestampLike | None = None,
-        worker_config: WorkerPoolConfig | None = None,
     ) -> Artefact: ...
     @overload
     @abc.abstractmethod
@@ -104,7 +100,6 @@ class ManagerInterface:
         callback: AbstractCallback = DefaultCallback(),
         modified_time: TimestampLike | None = None,
         accessed_time: TimestampLike | None = None,
-        worker_config: WorkerPoolConfig | None = None,
     ) -> bytes: ...
     @abc.abstractmethod
     def get(
@@ -116,7 +111,6 @@ class ManagerInterface:
         callback: AbstractCallback = DefaultCallback(),
         modified_time: TimestampLike | None = None,
         accessed_time: TimestampLike | None = None,
-        worker_config: WorkerPoolConfig | None = None,
     ) -> Artefact | bytes: ...
 
     def put(
@@ -139,7 +133,6 @@ class ManagerInterface:
         *path: StrOrPathLike,
         recursive: bool,
         callback: AbstractCallback,
-        worker_config: WorkerPoolConfig | None,
         ignore_missing: bool = False,
     ) -> None:
         pass

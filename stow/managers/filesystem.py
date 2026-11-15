@@ -20,7 +20,6 @@ from ..artefacts import Artefact, ArtefactType, Directory, File, PartialArtefact
 from ..callbacks import AbstractCallback
 from ..manager.base_managers import LocalManager
 from ..types import HashingAlgorithm
-from ..worker_config import WorkerPoolConfig
 
 if hasattr(os, "listxattr"):
 
@@ -419,7 +418,6 @@ class FS(LocalManager):
         modified_time: float | None = None,
         accessed_time: float | None = None,
         **kwargs,
-        # worker_config: Optional[WorkerPoolConfig] = None,
     ):
 
         callback.writing(1)
@@ -454,48 +452,35 @@ class FS(LocalManager):
         with open(self._abspath(source.path), "rb") as handle:
             return handle.read()
 
-    def _put(
+    async def _aput(
         self,
         source: Artefact,
         destination: str,
         /,
+        *,
         callback: AbstractCallback,
         modified_time: float | None = None,
         accessed_time: float | None = None,
-        worker_config: WorkerPoolConfig | None = None,
         delete_source: bool = False,
         **kwargs,
     ):
-        """For remote sources - we want to 'get' the artefact and place it directly at the destination location. This
-        is exactly what remote managers are expecting when get is called. As such, by relying on the `artefact.save`
-        which in turn calls get, we can handle local and remote managers by ensuring that our local get method copies
-        files to the destination, and remote managers download the data to target location.
+        """Async `_put` - download the source with its own manager's `aget`, so a remote source fans out natively."""
 
-        """
-
-        # Convert destination path
         destinationAbspath = self._abspath(destination)
 
-        # Save the source to the destination
-        # NOTE save calls the get method of the source manager - which is the most efficient method of dowloading
-        # the artefact to the local fs which is is trying todo.
-
-        source.save(
+        await source._manager.aget(
+            source,
             destinationAbspath,
+            overwrite=True,
             callback=callback,
             modified_time=modified_time,
             accessed_time=accessed_time,
-            worker_config=worker_config,
-            force=True,
         )
 
-        # Trigger delete of source
         if delete_source:
-            source._manager._rm(
-                source.path, callback=callback, worker_config=worker_config
-            )
+            # aget only returns once everything is on disk
+            await source._manager._arm(source.path, callback=callback)
 
-        # Create a partial artefact for the newly downloaded file
         return PartialArtefact(self, destination)
 
     def _putBytes(

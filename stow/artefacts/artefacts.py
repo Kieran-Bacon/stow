@@ -3,14 +3,12 @@ from __future__ import annotations
 import datetime
 import os
 import typing
-
-from typing_extensions import Self
+from typing import Self
 
 from .. import exceptions
 from ..callbacks import AbstractCallback, DefaultCallback
 from ..storage_classes import StorageClassInterface
 from ..types import HashingAlgorithm, StrOrPathLike, TimestampLike
-from ..worker_config import WorkerPoolConfig
 from .interfaces import Localiser, ManagerInterface
 
 
@@ -179,7 +177,6 @@ class Artefact:
         callback: AbstractCallback = DefaultCallback(),
         modified_time: TimestampLike | None = None,
         accessed_time: TimestampLike | None = None,
-        worker_config: WorkerPoolConfig | None = None,
     ) -> Self:
 
         return self._manager.get(
@@ -189,14 +186,12 @@ class Artefact:
             callback=callback,
             modified_time=modified_time,
             accessed_time=accessed_time,
-            worker_config=worker_config,
         )
 
     def delete(
         self,
         force: bool = False,
         *,
-        worker_config: WorkerPoolConfig | None = None,
         callback: AbstractCallback = DefaultCallback(),
     ):
         """Delete this artefact from the disk
@@ -207,9 +202,7 @@ class Artefact:
         Raises:
             OperationNotPermitted: If directory and deletion has not been deleted
         """
-        self._manager.rm(
-            self, recursive=force, callback=callback, worker_config=worker_config
-        )
+        self._manager.rm(self, recursive=force, callback=callback)
 
 
 class File(Artefact):
@@ -344,10 +337,10 @@ class File(Artefact):
             self, modified_time, accessed_time
         )
         self._modifiedTime = datetime.datetime.fromtimestamp(
-            modified_time, tz=datetime.timezone.utc
+            modified_time, tz=datetime.UTC
         )
         self._accessedTime = datetime.datetime.fromtimestamp(
-            accessed_time, tz=datetime.timezone.utc
+            accessed_time, tz=datetime.UTC
         )
         return times
 
@@ -478,9 +471,7 @@ class Directory(Artefact):
             self._manager.join(self._path, path, separator="/", joinAbsolutes=True)
         )  # type: ignore
 
-    def relpath(
-        self, artefact: Artefact | str, separator: str = os.sep
-    ) -> str:
+    def relpath(self, artefact: Artefact | str, separator: str = os.sep) -> str:
         """Assuming the artefact is a member of this directory, return a filepath which is relative to this directory
 
         Args:
@@ -531,7 +522,6 @@ class Directory(Artefact):
         recursive: bool = False,
         callback: AbstractCallback = DefaultCallback(),
         ignore_missing: bool = False,
-        worker_config: WorkerPoolConfig | None = None,
     ):
         """Remove an artefact at the given location
 
@@ -552,7 +542,6 @@ class Directory(Artefact):
             recursive=recursive,
             callback=callback,
             ignore_missing=ignore_missing,
-            worker_config=worker_config,
         )
 
     def iterls(
@@ -561,7 +550,7 @@ class Directory(Artefact):
         recursive: bool = False,
         *,
         ignore_missing: bool = False,
-    ) -> typing.Generator[File | Directory, None, None]:
+    ) -> typing.Generator[File | Directory]:
         """Create a generator over the contents of this object (or sub-directory)
 
         Args:
