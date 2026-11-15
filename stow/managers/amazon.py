@@ -353,19 +353,14 @@ class Amazon(RemoteManager):
         ).geturl()
 
     def _managerPath(self, bucket: str, key: str) -> str:
-        return "/" + (f'{bucket}/{key}').removeprefix(self._path).lstrip("/")
+        return "/" + (f"{bucket}/{key}").removeprefix(self._path).lstrip("/")
 
     def _validatePath(self, managerPath: str) -> str:
         """Difference between AWS and manager path is the removal of a leading '/'. As such remove
         the first character
         """
         abspath = managerPath.replace("\\", "/").lstrip("/")
-        if (
-            abspath
-            and
-            # self._S3_OBJECT_KEY.match(abspath) is None
-            any(c in self._S3_DISALLOWED_CHARACTERS for c in abspath)
-        ):
+        if abspath and any(c in self._S3_DISALLOWED_CHARACTERS for c in abspath):
             raise ValueError(
                 f"Path '{managerPath}' cannot be converted into a s3 accepted key -"
                 f" regex {self._S3_OBJECT_KEY.pattern}"
@@ -743,12 +738,6 @@ class Amazon(RemoteManager):
         # Return the bytes stored in the buffer
         return bytes_buffer.getvalue()
 
-    def _put_object(self, callback: AbstractCallback, **kwargs):
-
-        self._s3.put_object(**kwargs)
-
-        callback.written(1)
-
     def _localise_put_file(
         self,
         source: File,
@@ -1029,7 +1018,9 @@ class Amazon(RemoteManager):
                         directory = directories.pop(0)
 
                         empty = True
-                        async for artefact in iterate_in_thread(directory.iterls(), 256):
+                        async for artefact in iterate_in_thread(
+                            directory.iterls(), 256
+                        ):
                             empty = False
                             callback.writing(1)
 
@@ -1043,7 +1034,9 @@ class Amazon(RemoteManager):
                                         source.relpath(artefact, separator="/"),
                                         separator="/",
                                     ),
-                                    extra_args=self._extraArgs(artefact, tags, metadata),
+                                    extra_args=self._extraArgs(
+                                        artefact, tags, metadata
+                                    ),
                                     callback=callback,
                                     content_type=content_type,
                                     storage_class=amazon_storage_class,
@@ -1178,14 +1171,21 @@ class Amazon(RemoteManager):
                     ):
                         callback.writing(len(result))
 
-                        for sourceSubKey, sourceSubFile in zip(result.keys, result.files):
-                            relpath = self.relpath(sourceSubKey, sourceKey, separator="/")
+                        for sourceSubKey, sourceSubFile in zip(
+                            result.keys, result.files
+                        ):
+                            relpath = self.relpath(
+                                sourceSubKey, sourceKey, separator="/"
+                            )
                             if sourceSubKey[-1] == "/":
                                 relpath += "/"
 
                             await pool.spawn_thread(
                                 self._copy_object,
-                                CopySource={"Bucket": sourceBucket, "Key": sourceSubKey},
+                                CopySource={
+                                    "Bucket": sourceBucket,
+                                    "Key": sourceSubKey,
+                                },
                                 Bucket=destinationBucket,
                                 Key=self.join(destinationKey, relpath, separator="/"),
                                 ContentType=objectContentType,
@@ -1291,7 +1291,9 @@ class Amazon(RemoteManager):
                 # Listing all of s3 - every bucket is a top level directory
                 stat = await runtime.to_thread(page, None, key, "")
                 for bucketDirectory in stat.directories:
-                    pending.add(asyncio.ensure_future(fetch(bucketDirectory.basename, "")))
+                    pending.add(
+                        asyncio.ensure_future(fetch(bucketDirectory.basename, ""))
+                    )
                     yield bucketDirectory
 
             else:

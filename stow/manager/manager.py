@@ -669,11 +669,6 @@ class Manager(AbstractManager):
                 f"Artefact {artefact} does not have a modified time recorded"
             )
 
-    def _setmtime(self, *args, **kwargs):
-        raise NotImplementedError(
-            f"Managers of type {type(self)} do not support modified time updates"
-        )
-
     def setmtime(
         self, artefact: ArtefactOrPathLike, _datetime: float | datetime.datetime
     ) -> datetime.datetime:
@@ -707,11 +702,6 @@ class Manager(AbstractManager):
             raise exceptions.ArtefactMetadataUndefined(
                 f"Artefact {artefact} does not have a accessed time recorded"
             )
-
-    def _setatime(self, *args, **kwargs):
-        raise NotImplementedError(
-            f"Managers of type {type(self)} do not support access time updates"
-        )
 
     def setatime(
         self, artefact: ArtefactOrPathLike, _datetime: float | datetime.datetime
@@ -2094,7 +2084,6 @@ class Manager(AbstractManager):
         with tempfile.TemporaryDirectory() as directory:
             return self.put(
                 Directory(self.connect("FS"), directory),
-                # self._splitArtefactForm(directory)[1],
                 path,
                 overwrite=overwrite,
             )

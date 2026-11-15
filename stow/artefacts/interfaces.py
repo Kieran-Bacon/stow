@@ -169,23 +169,3 @@ class ManagerInterface:
     @abc.abstractmethod
     def config(self) -> dict[str, str]:
         pass
-
-
-# class ArtefactInterface:
-
-
-#     @property
-#     @abc.abstractmethod
-#     def manager(self) -> typing.Any:
-#         raise NotImplementedError()
-
-#     @property
-#     @abc.abstractmethod
-#     def path(self) -> str:
-#         raise NotImplementedError()
-
-# class FileInterface(ArtefactInterface):
-#     pass
-
-# class DirectoryInterface(ArtefactInterface):
-#     pass

@@ -490,11 +490,6 @@ class Directory(Artefact):
         else:
             path = artefact
 
-        # # Raise error if the artefact is not a member of the directory
-        # if not path.startswith(self.path):
-        #     raise exceptions.ArtefactNotMember(
-        #         "Cannot create relative path for Artefact {} as its not a member of {}".format(artefact, self)
-        #     )
 
         # Return the path
         return self._manager.relpath(path, self.path, separator=separator)

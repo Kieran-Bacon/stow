@@ -668,7 +668,6 @@ class Kubernetes(RemoteManager):
             if hash.startswith("Command 'crc32' not found"):
                 raise NotImplementedError("Pod does not support calculating crc32")
             return hash
-        # elif algorithm is HashingAlgorithm.CRC32C:
 
         else:
             raise NotImplementedError(

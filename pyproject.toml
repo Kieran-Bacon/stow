@@ -28,12 +28,7 @@ s3 = ["boto3"]
 sftp = ["paramiko"]
 ssh = ["paramiko"]
 k8s = ["kubernetes"]
-drive = [
-    "google-api-python-client",
-    "google-auth-httplib2",
-    "google-auth-oauthlib",
-]
-all = ["stow[s3,sftp,ssh,k8s,drive]"]
+all = ["stow[s3,sftp,ssh,k8s]"]
 
 [project.scripts]
 stow = "stow.cli:cli"

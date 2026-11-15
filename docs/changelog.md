@@ -29,6 +29,7 @@
 ### Removed
 
 - `WorkerPoolConfig` and the `worker_config` argument on every method - use `max_concurrency` or the async API.
+- The unfinished Google Drive manager (`stow.managers.google`) and the `drive` extra.
 - `setup.cfg`, `.coveragerc` and `publish.bat` - `pyproject.toml` is the only packaging configuration. Publish with
   `uv build && uv publish`.
 
@@ -39,7 +40,7 @@
 - S3 directory uploads no longer share one tagging/metadata dict between files.
 - S3 recursive listing of a prefix with more objects than `s3_max_keys` no longer fails.
 - `stow` no longer imports `typing_extensions`, which was not a declared dependency.
-- Backend extras (`stow[s3]`, `stow[sftp]`, `stow[ssh]`, `stow[k8s]`, `stow[drive]`, `stow[all]`) are installable
+- Backend extras (`stow[s3]`, `stow[sftp]`, `stow[ssh]`, `stow[k8s]`, `stow[all]`) are installable
   again - they had been declared as development-only dependency groups.
 
 ### Documentation

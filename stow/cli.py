@@ -475,8 +475,6 @@ def ls(
                             value = rows[row_index][column_index]
                             value_render = rows_rendered[row_index][column_index]
 
-                            # print(value, value_render)
-
                             if value_render == "...":
                                 break
 

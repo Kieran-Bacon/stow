@@ -20,8 +20,17 @@ from moto.core import set_initial_no_auth_action_count
 import stow.exceptions
 from stow.cli import cli
 from stow.managers.amazon import Amazon, AmazonStorageClass, etagComparator
-from stow.managers.google import GoogleStorageClass
-from stow.storage_classes import StorageClass
+from stow.storage_classes import StorageClass, StorageClassInterface
+
+
+class OtherStorageClass(StorageClassInterface):
+    """A storage class from another manager - converted via the generic StorageClass"""
+
+    STANDARD = "STANDARD"
+
+    @classmethod
+    def toGeneric(cls, value):
+        return StorageClass.STANDARD
 
 
 class Test_AmazonStorageClass(unittest.TestCase):
@@ -88,7 +97,7 @@ class Test_AmazonStorageClass(unittest.TestCase):
 
         self.assertEqual(
             AmazonStorageClass.STANDARD,
-            AmazonStorageClass.convert(GoogleStorageClass.STANDARD),
+            AmazonStorageClass.convert(OtherStorageClass.STANDARD),
         )
 
 

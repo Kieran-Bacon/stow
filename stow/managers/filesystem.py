@@ -653,5 +653,4 @@ class FS(LocalManager):
             ]
 
         def initialise(self, kwargs):
-            # return self._manager(kwargs.get('root',))
             return self._manager()

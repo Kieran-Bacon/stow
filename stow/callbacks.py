@@ -111,7 +111,6 @@ class ProgressCallback(AbstractCallback):
             self._positionOffset += 1
             position = self._positionOffset
 
-        # print(position)
         return position
 
     def _pathToDisplayText(self, path: str) -> str:
@@ -188,16 +187,6 @@ class ProgressCallback(AbstractCallback):
         if self._deletingProgressBar:
             self._updatePbar(self._deletingProgressBar, pathOrCount)
             self._deletingProgressBar.display()
-
-    @staticmethod
-    def sizeof_fmt(num, suffix="B") -> tuple[float, int, str]:
-        for i, unit in enumerate(("", "Ki", "Mi", "Gi", "Ti", "Pi", "Ei", "Zi", "Yi")):
-            if abs(num) < 1024.0:
-                return 1024.0**i, num, unit + suffix
-            num /= 1024.0
-        raise RuntimeError(
-            "File size exceeds all of human data to this point - so probs a problem"
-        )
 
     def get_bytes_transfer(self, path, total_bytes_transfer: int | None = None):
         log.debug("Initialising transfer for path=%s", path)

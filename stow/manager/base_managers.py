@@ -10,8 +10,6 @@ from ..artefacts import Artefact
 from .abstract_methods import AbstractManager
 from .manager import Localiser, Manager
 
-# from .. import _utils as utils
-
 
 def md5(path):
     hash_md5 = hashlib.md5()
