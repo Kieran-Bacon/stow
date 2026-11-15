@@ -17,7 +17,8 @@ Managers | import path | protocol
 --- | --- | ---
 [Filesystem](#local-filesystem) | stow.managers.FS |
 [AWS S3](#amazon-s3) | stow.managers.S3 | _s3_
-[Secure Shell](#secure-shell) | stow.managers.SSH | _ssh_
+[SFTP](#sftp) | stow.managers.sftp.SFTP | _sftp_
+[SSH](#ssh) | stow.managers.ssh.SSH | _ssh_
 
 ```python
 fs = stow.connect(manager_name="FS", path="~/Documents")
@@ -119,45 +120,83 @@ You can configure how stow will write new object's storage class into a bucket b
 - s3 objects do not have a `created_time`, so an `Artefact's` created time will always equal the modified time of the object.
 - Communication with the bucket uses all default values storage parameters. Options to set the encryption, ACL and other parameters will be coming soon when a strategy for displaying/accessing this information is fleshed out.
 
-## Secure shell
+## SFTP
+
+Manage the filesystem of a remote machine over SFTP, the file transfer subsystem of SSH. Requires `paramiko`.
 
 ```python
-from stow.managers import SSH
+from stow.managers.sftp import SFTP
 
-ssh = SSH(
-    host="www.host.com",
-    port=22,
-    path="/",
-    username="kieran",
-    password="***",
-    key="/path/to/key",
-    keep_alive=False
-)
-ssh.ls()
+sftp = SFTP("example.com", username="kieran", key_filename="~/.ssh/id_ed25519")
+sftp = stow.connect("sftp", host="example.com", path="/srv/data")  # Paths relative to /srv/data
+
+sftp.ls()  # The user's home directory
+sftp.put("local/directory", "/srv/data/directory")
+
+stow.ls("sftp://kieran@example.com/home/kieran")
 ```
 
-Create a secure connection to a remote machine using the SSH and SFTP protocols. Similar to the `FileSystem`, `SSH` takes a _path_ parameter where operations will be relative too. In the stateless interface, the connection is made at the root of the remote filesystem.
+Anything not passed is read from your OpenSSH config (`~/.ssh/config`) for the host, so a configured host alias works
+as the `host` - including its `HostName`, `Port`, `User`, `IdentityFile`, `UserKnownHostsFile` and `ProxyCommand`.
+Authentication tries `pkey`, `key_filename`, the SSH agent, keys in `~/.ssh` and then `password`.
 
-The `SSH` manager can load connection details from the typical ssh configs (`~/.ssh/config`, `/etc/ssh/ssh_config`), but passing the name of the configuration in as the _hostname_. Additional configs can be read from by passing them into via the _sshConfigs_ parameter.
+Host keys are checked against your `known_hosts`. **An unknown host is rejected by default** - pass
+`host_key_policy="auto_add"` to trust a host on first use, or add it with `ssh-keyscan`.
+
+Without a `path`, manager paths are the remote machine's absolute paths and the default directory is the user's home.
+With a `path`, every manager path is relative to it and `..` cannot climb above it.
 
 ```python
-"ssh://{username}:{password}@{hostname}:{port}{path}?{{parameters}}"
-"ssh://admin:password@10.80.142.123/path/to/artefact?timeout=5"
-"ssh://admin:password@Connection/path/to/artefact?timeout=5"
-
+"sftp://{username}:{password}@{host}:{port}{path}?{parameters}"
+"sftp://kieran@example.com/home/kieran/file.txt"
+"sftp://kieran@example.com:2222/data?key_filename=/keys/id_rsa&host_key_policy=auto_add"
 ```
 
 Key | Required | Value
 --- | --- | ---
-username | no | The bucket name
-password | no | The artefact path in the bucket
-hostname | yes | The IAM user access key to perform the connection with
-path | yes | The IAM user secret access key to perform the connection with
-privateKey | no | The region for the connection to use.
-privateKeyFilePath | no | Filepath to private key (key.pem) to use for authentication
-autoAddMissingHost | no | Choose whether to allow connections to unknown hosts
-timeout | no | Time in seconds to before connection timeouts
-sshConfig | no |  An additional ssh configuration file to query when connecting
+host | yes | Hostname, IP address or ssh config alias
+path | no | Remote directory manager paths are relative to (default: remote absolute paths)
+port | no | SSH port (default 22)
+username | no | The user to log in as
+password | no | The user's password (kept in the manager's config, so in pickles of it)
+key_filename | no | Path (or list of paths) to private keys
+passphrase | no | Passphrase for the private key
+pkey | no | A loaded `paramiko.PKey` (not part of the config, so not pickled)
+allow_agent / look_for_keys | no | Use the SSH agent / default keys in `~/.ssh` (default true)
+known_hosts | no | An extra known hosts file to check host keys against
+host_key_policy | no | `reject` (default), `warn` or `auto_add` for unknown hosts
+timeout | no | Seconds for connecting and each request (default 30)
+max_sessions | no | SFTP sessions opened over the connection for parallel transfers (default 8 - OpenSSH allows 10)
+ssh_config | no | An ssh config file to read instead of `~/.ssh/config`, or `False` to read none
+
+### Additional Considerations
+
+- Transfers of directories run in parallel over a pool of SFTP sessions on one SSH connection. A dropped connection is
+  reopened on the next operation.
+- SFTP can't copy on the server, so `cp` (and `mv` between machines) streams the data through the client. `mv` on the
+  same machine is a rename.
+- Digests (MD5, SHA1, SHA256, CRC32) are computed by reading the file.
+- Tags and metadata aren't supported, nor are hard links. SFTP doesn't report a created time.
+
+## SSH
+
+```python
+from stow.managers.ssh import SSH
+
+ssh = SSH("example.com", username="kieran")
+stow.cp("ssh://kieran@example.com/srv/data", "ssh://kieran@example.com/srv/backup")  # Runs `cp` on the server
+```
+
+The `SSH` manager is the [SFTP](#sftp) manager - it takes the same arguments and transfers files the same way - plus
+POSIX shell commands for work SFTP would otherwise stream through the client:
+
+- copies on the same machine run `cp -pR` (unless new modified/accessed times are given),
+- deletes run `rm -rf`, many paths per command,
+- MD5, SHA1 and SHA256 digests run `md5sum`, `sha1sum` and `sha256sum`.
+
+Every argument is shell quoted, and a command that fails raises `stow.managers.ssh.CommandError` with its stderr. If the
+server doesn't permit commands (an SFTP-only account) or lacks a tool, the manager logs a warning once and does that
+work over SFTP instead. Pass `shell_commands=False` (`?shell_commands=false` in a url) to never run commands.
 
 ## Google Drive
 

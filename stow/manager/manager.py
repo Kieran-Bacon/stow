@@ -1789,7 +1789,10 @@ class Manager(AbstractManager):
             )
             destinationManager, destinationObj, destinationPath = (
                 await runtime.to_thread(
-                    self._splitArtefactForm, destination, require=False
+                    self._splitArtefactForm,
+                    destination,
+                    require=False,
+                    external=False,
                 )
             )
 

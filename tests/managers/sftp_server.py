@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import posixpath
+import shlex
+import shutil
 import socket
 import threading
 
@@ -26,6 +29,21 @@ def host_key() -> paramiko.RSAKey:
 
 
 class _Server(paramiko.ServerInterface):
+    def __init__(self, server: LocalSFTPServer):
+        self._server = server
+
+    def check_channel_exec_request(self, channel, command):
+        if not self._server.allow_exec:
+            return False
+        # paramiko acknowledges the request after this returns - run the command just after, or the channel can close
+        # before the client sees the acknowledgement
+        timer = threading.Timer(
+            0.05, self._server.execute, args=(channel, command.decode())
+        )
+        timer.daemon = True
+        timer.start()
+        return True
+
     def check_auth_password(self, username, password):
         if username == USERNAME and password == PASSWORD:
             return paramiko.AUTH_SUCCESSFUL
@@ -178,9 +196,19 @@ def _sftpInterface(server: LocalSFTPServer) -> type[paramiko.SFTPServerInterface
 class LocalSFTPServer:
     """Serve `root` over SFTP on a localhost port - the remote path "/x" is `root/x`"""
 
-    def __init__(self, root: str, *, posix_rename: bool = True):
+    def __init__(
+        self,
+        root: str,
+        *,
+        posix_rename: bool = True,
+        allow_exec: bool = True,
+        tools: set[str] | None = None,
+    ):
         self.root = root
         self.posix_rename = posix_rename
+        self.allow_exec = allow_exec
+        self.tools = tools if tools is not None else set(self._TOOLS)
+        self.commands: list[list[str]] = []
         os.makedirs(os.path.join(root, *HOME.strip("/").split("/")), exist_ok=True)
 
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -207,8 +235,69 @@ class LocalSFTPServer:
             transport = paramiko.Transport(connection)
             transport.add_server_key(host_key())
             transport.set_subsystem_handler("sftp", SFTPServer, _sftpInterface(self))
-            transport.start_server(server=_Server())
+            transport.start_server(server=_Server(self))
             self.transports.append(transport)
+
+    # ---------------------------------------------------------------------------- a tiny emulated POSIX shell
+
+    _TOOLS = {"cp", "rm", "md5sum", "sha1sum", "sha256sum"}
+
+    def execute(self, channel: paramiko.Channel, command: str):
+        """Run an exec request - emulating the few commands the SSH manager uses, with real shell word splitting"""
+        try:
+            args = shlex.split(command)
+            self.commands.append(args)
+            status, out, err = self._shell(args)
+        except Exception as error:  # noqa: BLE001
+            status, out, err = 1, b"", f"sh: {error}\n".encode()
+
+        if out:
+            channel.sendall(out)
+        if err:
+            channel.sendall_stderr(err)
+        channel.send_exit_status(status)
+        channel.close()
+
+    def _shell(self, args: list[str]) -> tuple[int, bytes, bytes]:
+        tool, *rest = args
+        if tool not in self.tools:
+            return 127, b"", f"sh: {tool}: not found\n".encode()
+
+        # Options come before "--" - everything after is an operand
+        options, operands = rest[: rest.index("--")], rest[rest.index("--") + 1 :]
+        paths = [self.local(operand) for operand in operands]
+
+        if tool == "cp":
+            assert options == ["-pR"], options
+            source, destination = paths
+            if not os.path.exists(source):
+                return 1, b"", f"cp: cannot stat '{operands[0]}'\n".encode()
+            if os.path.isdir(source):
+                shutil.copytree(source, destination, copy_function=shutil.copy2)
+            else:
+                shutil.copy2(source, destination)
+            return 0, b"", b""
+
+        if tool == "rm":
+            assert options == ["-rf"], options
+            for path in paths:
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                elif os.path.lexists(path):
+                    os.remove(path)
+            return 0, b"", b""
+
+        algorithm = tool.removesuffix("sum")
+        (path,) = paths
+        if not os.path.exists(path):
+            return (
+                1,
+                b"",
+                f"{tool}: {operands[0]}: No such file or directory\n".encode(),
+            )
+        with open(path, "rb") as handle:
+            digest = hashlib.new(algorithm, handle.read()).hexdigest()
+        return 0, f"{digest}  {operands[0]}\n".encode(), b""
 
     def drop_connections(self):
         """Simulate the network dropping every open connection"""

@@ -1,409 +1,271 @@
+"""Manage the filesystem of a remote machine over SSH - SFTP for transfers, shell commands for server side work"""
+
 from __future__ import annotations
 
-import datetime
-import io
-import os
-import stat
-import typing
-import urllib.parse
-from functools import wraps
+import logging
+import shlex
+import threading
+from typing import Any
 
-import paramiko.client
-import paramiko.sftp_client
-import paramiko.ssh_exception
+import paramiko
 
 from .. import exceptions
-from ..artefacts import Artefact, Directory, File
-from ..manager import RemoteManager
+from ..artefacts import Artefact, ArtefactType, File, PartialArtefact
+from ..callbacks import AbstractCallback
+from ..runtime import get_runtime
+from ..types import HashingAlgorithm
+from .sftp import SFTP
+
+log = logging.getLogger(__name__)
+
+_DIGEST_COMMANDS = {
+    HashingAlgorithm.MD5: "md5sum",
+    HashingAlgorithm.SHA1: "sha1sum",
+    HashingAlgorithm.SHA256: "sha256sum",
+}
+
+# Exit statuses meaning the command couldn't be run at all (not found / not executable)
+_UNAVAILABLE_STATUSES = {126, 127}
 
 
-def _ensureConnection(function: typing.Callable) -> typing.Callable:
-    """Instance method decorator to ensure that a sftp connection exists for manager calls. In the event that it
-    has timed out, a new connection will be attempted.
+class CommandError(OSError):
+    """A command run on the remote machine failed"""
+
+    def __init__(self, command: str, status: int, stderr: str):
+        super().__init__(f"`{command}` exited with status {status}: {stderr.strip()}")
+        self.command = command
+        self.status = status
+        self.stderr = stderr
+
+
+class SSH(SFTP):
+    """Manage the filesystem of a remote machine over SSH.
+
+    Files are transferred over SFTP exactly as the [SFTP][stow.managers.sftp.SFTP] manager does, which this takes all
+    the arguments of. On top of that, work that SFTP would have to stream through the client is done on the remote
+    machine with POSIX shell commands:
+
+    - copies within the machine run `cp`,
+    - deletes run `rm -rf` (in batches, rather than a request per file),
+    - MD5, SHA1 and SHA256 digests run `md5sum`, `sha1sum` and `sha256sum`.
+
+    If the server doesn't allow commands (e.g. an SFTP-only account) or lacks a tool, the manager falls back to doing
+    the work over SFTP.
 
     Args:
-        function: The function to wrap
-
-    Returns:
-        Callable: A new function ensuring sftp connection
+        shell_commands: Set False to never run commands - behaving exactly like the SFTP manager
+        *args, **kwargs: Passed to [SFTP][stow.managers.sftp.SFTP]
     """
 
-    @wraps(function)
-    def connect(self, *args, **kwargs):
-
-        try:
-            # Attempt to perform action
-            return function(self, *args, **kwargs)
-
-        except paramiko.ssh_exception.NoValidConnectionsError:
-            # Connection has dropped - reconnect and attempt function again.
-            # Do not handle subsequent connection issues
-
-            self._connect()
-            return function(self, *args, **kwargs)
-
-    return connect
-
-
-class SSH(RemoteManager):
-    """Manage a filesystem hosted on a remote machine using the SSH protocol
-
-    Args:
-        hostname: The hostname of the computer to manage
-        port: The port where ssh connections are being handled
-        username: The username of the user on the remote machine that the manager will use
-        password: The password for the user
-        privateKey: The private key used for ssh authentication
-        privateKeyFilePath: A path to the private key for ssh authentication
-        sshConfigs: Additional ssh config files for configurations lookup. Extending open ssh config locations.
-            Order of Read will be: passed configs, user config, global config.
-    """
-
-    # Construct the base configs paths - only store them if they exists in the environment
-    BASE_CONFIGS = [
-        x
-        for x in [
-            os.path.expanduser(os.path.join("~", ".ssh", "config")),
-            os.path.expandvars(os.path.join("$ProgramData", "ssh", "ssh_config"))
-            if os.name == "nt"
-            else "/etc/ssh/ssh_config",
-        ]
-        if os.path.exists(x)
-    ]
-
-    def __init__(
-        self,
-        hostname: str,
-        root: str | None = None,
-        port: int = 22,
-        username: str | None = None,
-        password: str | None = None,
-        privateKey: str | None = None,
-        privateKeyFilePath: str | None = None,
-        autoAddMissingHost: bool = True,
-        timeout: float = 30,
-        sshConfigs: typing.Iterable[str] | None = None,
-    ):
-        super().__init__()
-
-        # Define the ssh and sftp client objects
-        self._sshClient = paramiko.client.SSHClient()
-        self._ftpClient: paramiko.sftp_client.SFTPClient = None
-
-        # Configure the ssh connection parameters - Determine whether the client can accept an unknown host
-        self._autoAddMissingHost = autoAddMissingHost
-        if autoAddMissingHost:
-            self._sshClient.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-
-        # Load in the configuration files and check for the hostname
-        self._sshConfigs = sshConfigs or []
-        for path in self._sshConfigs + self.BASE_CONFIGS:
-            sshConfig = paramiko.SSHConfig()
-            sshConfig.parse(open(path))
-
-            for configHostname in sshConfig.get_hostnames():
-                if hostname == configHostname or hostname == configHostname.lower():
-                    # A configuration has been found
-
-                    # Fetch the config values
-                    config = sshConfig.lookup(configHostname)
-
-                    # Fetch the configuration values if they haven't been overwritten by the interface
-                    hostname = config["hostname"]
-                    port = port or config.get("port")
-                    username = username or config.get("user")
-                    password = password or config.get("password")
-                    privateKeyFilePath = (
-                        privateKeyFilePath or config.get("identityfile", [None])[0]
-                    )
-                    timeout = timeout or config.get("timeout")
-
-        # Save connection information
-        self._hostname = hostname
-        self._port = port
-        self._username = username
-        self._password = password
-        self._privateKey = privateKey
-        self._privateKeyFilePath = privateKeyFilePath
-        self._autoAddMissingHost = autoAddMissingHost
-        self._timeout = timeout
-
-        # Save remote parameters
-        self._root = root  # Root address for the user
-        self._home = f"/home/{username}"
-
-        # Assuming that manager is initialised jit for operation - open connection
-        self._connect()
-
-    def _connect(self):
-        # Connect to the remove machine
-        self._sshClient.connect(
-            hostname=self._hostname,
-            port=self._port,
-            username=self._username,
-            password=self._password,
-            pkey=self._privateKey,
-            key_filename=self._privateKeyFilePath,
-            timeout=self._timeout,
-        )
-
-        self._ftpClient = self._sshClient.open_sftp()
-
-    def __repr__(self):
-        pass
-
-    def _abspath(self, managerPath: str) -> str:
-
-        if self._root:
-            # A root path has been set - everything must be done relative to this path
-
-            if managerPath == "/":
-                # Root path has been selected
-                return self._root
-
-            # Join the path onto root
-            return self.join(self._root, managerPath, joinAbsolutes=True, separator="/")
-
-        else:
-            # no root path given - interact with path like normal FS (assume cwd is home)
-            if os.path.isabs(managerPath):
-                return managerPath
-
-            else:
-                return self.join(self._home, managerPath, separator="/")
-
-    def _statsToArtefact(self, artefactStat, artefactPath):
-
-        # Determine whether the artefact is a file or directory
-        isDirectory = stat.S_ISDIR(artefactStat.st_mode)
-
-        # Modified time
-        modifiedTime = datetime.datetime.fromtimestamp(
-            artefactStat.st_mtime, tz=datetime.timezone.utc
-        )
-        accessedTime = datetime.datetime.fromtimestamp(
-            artefactStat.st_atime, tz=datetime.timezone.utc
-        )
-
-        if isDirectory:
-            return Directory(
-                self, artefactPath, modifiedTime=modifiedTime, accessedTime=accessedTime
-            )
-
-        else:
-            return File(
-                self,
-                artefactPath,
-                size=artefactStat.st_size,
-                modifiedTime=modifiedTime,
-                accessedTime=accessedTime,
-            )
-
-    @_ensureConnection
-    def _identifyPath(self, managerPath: str) -> str | Artefact:
-        """Given a manager relative path, identify what object (if any) is at that location and store its information
-        as a result. Should call _addArtefact in the call stack for the returned item to ensure that things are updated
-
-        Args:
-            relpath: Manager relative path
-
-        Returns:
-            typing.Union[str, Artefact]: return None, "file", "directory" for nothing exists, file exists, directory
-                respectively
-        """
-
-        try:
-            stats = self._ftpClient.lstat(self._abspath(managerPath))
-        except FileNotFoundError:
-            return None
-
-        return self._statsToArtefact(stats, artefactPath=managerPath)
-
-    @_ensureConnection
-    def _ensureDestination(self, path: str) -> None:
-        """Ensure that the path is a directory - if no artefact is found at location create it, and make any parent
-        directories that are needed for the path to be valid
-
-        Args:
-            path: The remote fs path to a location where a directory is to exist
-        """
-
-        subpath = path
-        parts = []
-        while True:
-            try:
-                # Try and get the path stat - File not found error if it doesn't exist
-                artefact = self._statsToArtefact(self._ftpClient.stat(subpath), subpath)
-
-                # Artefact will need to be a directory
-                if not isinstance(artefact, Directory):
-                    raise exceptions.ArtefactTypeError(
-                        f"Cannot ensure directory path {path} as subpath {subpath} is a file"
-                    )
-
-                # The path exists - make dir for the parts not yet created
-                for part in parts:
-                    subpath = self.join(subpath, part, separator="/")
-                    self._ftpClient.mkdir(subpath)
-
-                # All directories created
-                break
-            except FileNotFoundError:
-                subpath, dirname = os.path.split(subpath)
-                parts.insert(0, dirname)
-
-    def _recursiveGetDirectory(self, path, destination):
-
-        # Create the directory at the desintation
-        os.mkdir(destination)
-
-        # Get the files at this level
-        artefacts = self._ftpClient.listdir_attr(path)
-
-        for artefact in artefacts:
-            # Construct the destination path
-            sourceFilepath = self.join(path, artefact.filename)
-            artefactDestinationPath = os.path.join(destination, artefact.filename)
-
-            if stat.S_ISDIR(artefact.st_mode):
-                # The artefact is a directory - recursively create it and its children
-                self._recursiveGetDirectory(sourceFilepath, artefactDestinationPath)
-
-            else:
-                # The item is a file - pull and place the file in the newly created directory
-                self._ftpClient.get(sourceFilepath, artefactDestinationPath)
-
-    @_ensureConnection
-    def _get(self, source: Artefact, destination: str):
-
-        if isinstance(source, Directory):
-            self._recursiveGetDirectory(self._abspath(source.path), destination)
-
-        else:
-            # Fetch the file item
-            self._ftpClient.get(self._abspath(source.path), destination)
-
-    @_ensureConnection
-    def _getBytes(self, source: Artefact) -> bytes:
-        with self._ftpClient.open(self._abspath(source.path), "rb") as handle:
-            return handle.read()
-
-    @_ensureConnection
-    def _put(self, source: str, destination: str):
-
-        destinationAbs = self._abspath(destination)
-
-        if os.path.isdir(source):
-            # Create the target location
-            self._ensureDestination(destinationAbs)
-
-            sourcePathLength = len(source) + 1
-            for root, dirs, files in os.walk(source):
-                # Create the path of the destination
-                dRoot = self.join(
-                    destinationAbs, root[sourcePathLength:], separator="/"
-                )
-
-                # Make the directory
-                for dirname in dirs:
-                    self._ftpClient.mkdir(self.join(dRoot, dirname, separator="/"))
-
-                # For each file at this point - construct their local absolute path and their relative remote path
-                for file in files:
-                    self._ftpClient.put(
-                        os.path.join(root, file), self.join(dRoot, file, separator="/")
-                    )
-
-            # Return the empty directory object
-            return self._statsToArtefact(
-                self._ftpClient.stat(destinationAbs), destination
-            )
-
-        else:
-            # Ensure the directory the file is meant to exist in and then put the file into the location
-            self._ensureDestination(os.path.dirname(destinationAbs))
-            return self._statsToArtefact(
-                self._ftpClient.put(source, destinationAbs), destination
-            )
-
-    @_ensureConnection
-    def _putBytes(self, fileBytes: bytes, destination: str):
-        absDestination = self._abspath(destination)
-        self._ensureDestination(os.path.dirname(absDestination))
-
-        stats = self._ftpClient.putfo(
-            io.BytesIO(fileBytes), absDestination, confirm=True
-        )
-
-        return self._statsToArtefact(stats, destination)
-
-    @_ensureConnection
-    def _cp(self, source: Artefact, destination: str):
-        sourcePath = self._abspath(source.path)
-        destination = self._abspath(destination)
-
-        if isinstance(source, Directory):
-            self._sshClient.exec_command(f"cp -R {sourcePath} {destination}")
-
-        else:
-            self._sshClient.exec_command(f"cp {sourcePath} {destination}")
-
-    @_ensureConnection
-    def _mv(self, source: Artefact, destination: str):
-        sourcePath = self._abspath(source.path)
-        destination = self._abspath(destination)
-
-        self._sshClient.exec_command(f"mv {sourcePath} {destination}")
-
-    @_ensureConnection
-    def _rm(self, artefact: Artefact):
-        artefactPath = self._abspath(artefact.path)
-        if isinstance(artefact, Directory):
-            self._sshClient.exec_command(f"rm -rf {artefactPath}")
-
-        else:
-            self._sshClient.exec_command(f"rm -f {artefactPath}")
-
-    @_ensureConnection
-    def _ls(self, managerPath: str):
-
-        absManagerPath = self._abspath(managerPath)
-
-        for stats in self._ftpClient.listdir_attr(absManagerPath):
-            artefactPath = self.join(managerPath, stats.filename, separator="/")
-            yield self._statsToArtefact(stats, artefactPath)
+    _RM_BATCH_SIZE = 100
+
+    def __init__(self, *args, shell_commands: bool = True, **kwargs):
+        super().__init__(*args, **kwargs)
+
+        self._shell = shell_commands
+        self._missingTools: set[str] = set()
+        if not shell_commands:
+            self._config["shell_commands"] = False
+
+    @property
+    def protocol(self) -> str:
+        return "ssh"
 
     @classmethod
-    def _signatureFromURL(cls, url: urllib.parse.ParseResult):
+    def _signatureFromQuery(cls, single, boolean) -> dict[str, Any]:
+        return {"shell_commands": boolean("shell_commands")}
 
-        # Extract the query data passed into
-        queryData = urllib.parse.parse_qs(url.query)
+    # -------------------------------------------------------------------------------------------------------- commands
 
-        signature = {
-            "hostname": url.hostname,
-            "port": (url.port or 22),
-            "username": url.username,
-            "password": url.password,
-            "privateKey": queryData.get("privateKey", [None])[0],
-            "privateKeyFilePath": queryData.get("privateKeyFilePath", [None])[0],
-            "autoAddMissingHost": queryData.get("autoAddMissingHost", [True])[0],
-            "timeout": queryData.get("timeout", 30),
-            "sshConfigs": queryData.get("sshConfig"),
-        }
+    def _canRun(self, tool: str) -> bool:
+        return self._shell and tool not in self._missingTools
 
-        return signature, (url.path or "/")
+    def _run(self, *args: str) -> str | None:
+        """Run a command on the remote machine and return its stdout.
 
-    def toConfig(self):
+        Every argument is shell quoted. Returns None when the command can't be run there (commands aren't permitted,
+        or the tool doesn't exist) - the caller should fall back to SFTP. Raises `CommandError` if it ran and failed.
+        """
+        tool = args[0]
+        if not self._canRun(tool):
+            return None
 
-        return {
-            "manager": "ssh",
-            "hostname": self._hostname,
-            "port": self._port,
-            "username": self._username,
-            "password": self._password,
-            "privateKey": self._privateKey,
-            "privateKeyFilePath": self._privateKeyFilePath,
-            "autoAddMissingHost": self._autoAddMissingHost,
-            "timeout": self._timeout,
-            "sshConfigs": self._sshConfigs,
-        }
+        command = shlex.join(args)
+        log.debug("running on %s: %s", self._netloc(), command)
+
+        # An exec channel is a session like an SFTP one - it counts against the server's MaxSessions
+        with self._sessionSlots:
+            # Failing to open a session is a connection problem - let it raise
+            channel = self._transport().open_session(timeout=self._timeout)
+            try:
+                channel.exec_command(command)
+            except paramiko.SSHException as error:
+                # The server refused the exec request
+                channel.close()
+                log.warning(
+                    "%s does not permit running commands (%s) - using SFTP only",
+                    self._netloc(),
+                    error,
+                )
+                self._shell = False
+                return None
+
+            with channel:
+                # Drain stderr alongside stdout - a full stderr window would otherwise stall the command
+                stderr = bytearray()
+                drain = threading.Thread(
+                    target=lambda: stderr.extend(channel.makefile_stderr("rb").read()),
+                    daemon=True,
+                )
+                drain.start()
+                stdout = channel.makefile("rb").read()
+                drain.join()
+                status = channel.recv_exit_status()
+
+        error = stderr.decode(errors="replace")
+
+        if status in _UNAVAILABLE_STATUSES:
+            log.warning(
+                "`%s` is not available on %s (%s) - using SFTP instead",
+                tool,
+                self._netloc(),
+                error.strip(),
+            )
+            self._missingTools.add(tool)
+            return None
+
+        if status != 0:
+            raise CommandError(command, status, error)
+
+        return stdout.decode(errors="surrogateescape")
+
+    # ------------------------------------------------------------------------------------------------------------- cp
+
+    def _serverCopy(
+        self,
+        source: Artefact,
+        destination: str,
+        callback: AbstractCallback,
+        modified_time: float | None,
+        accessed_time: float | None,
+    ) -> bool:
+        """Copy on the remote machine with `cp` - returns False if that isn't possible"""
+
+        if (
+            source._manager is not self
+            or modified_time is not None
+            or accessed_time is not None
+            or not self._canRun("cp")
+        ):
+            # Different machine, or new times to set on every copied file - stream with SFTP instead
+            return False
+
+        remoteSource = self._remotePath(source.path)
+        remoteDestination = self._remotePath(destination)
+
+        callback.writing(1)
+        with self._session() as sftp:
+            self._makedirs(sftp, self._parent(remoteDestination))
+
+        # -p keeps times and modes like the SFTP copy does, -R for directories (harmless for files)
+        if self._run("cp", "-pR", "--", remoteSource, remoteDestination) is None:
+            return False
+
+        callback.written(remoteDestination)
+        return True
+
+    @staticmethod
+    def _parent(remotePath: str) -> str:
+        return remotePath.rsplit("/", 1)[0] or "/"
+
+    def _cp(
+        self,
+        source: Artefact,
+        destination: str,
+        /,
+        callback: AbstractCallback,
+        modified_time: float | None = None,
+        accessed_time: float | None = None,
+        **kwargs,
+    ) -> ArtefactType:
+        if self._serverCopy(
+            source, destination, callback, modified_time, accessed_time
+        ):
+            return PartialArtefact(self, destination)
+
+        return super()._cp(
+            source,
+            destination,
+            callback=callback,
+            modified_time=modified_time,
+            accessed_time=accessed_time,
+            **kwargs,
+        )
+
+    async def _acp(
+        self,
+        source: Artefact,
+        destination: str,
+        /,
+        *,
+        callback: AbstractCallback,
+        modified_time: float | None,
+        accessed_time: float | None,
+        **kwargs,
+    ) -> ArtefactType:
+        if await get_runtime().to_thread(
+            self._serverCopy,
+            source,
+            destination,
+            callback,
+            modified_time,
+            accessed_time,
+        ):
+            return PartialArtefact(self, destination)
+
+        return await super()._acp(
+            source,
+            destination,
+            callback=callback,
+            modified_time=modified_time,
+            accessed_time=accessed_time,
+            **kwargs,
+        )
+
+    # ------------------------------------------------------------------------------------------------------------- rm
+
+    def _rm(self, *artefacts: str, callback: AbstractCallback, **kwargs):
+
+        remotePaths = [self._remotePath(artefact) for artefact in artefacts]
+        if "/" in remotePaths:
+            raise exceptions.OperationNotPermitted(
+                "Refusing to delete the root of the remote filesystem"
+            )
+
+        if not self._canRun("rm"):
+            return super()._rm(*artefacts, callback=callback, **kwargs)
+
+        for start in range(0, len(remotePaths), self._RM_BATCH_SIZE):
+            batch = remotePaths[start : start + self._RM_BATCH_SIZE]
+
+            if self._run("rm", "-rf", "--", *batch) is None:
+                # Commands became unavailable - delete what's left over SFTP
+                return super()._rm(*artefacts[start:], callback=callback, **kwargs)
+
+            callback.deleting(len(batch))
+            for remotePath in batch:
+                callback.deleted(remotePath)
+
+    # --------------------------------------------------------------------------------------------------------- digest
+
+    def _digest(self, file: File, algorithm: HashingAlgorithm) -> str:
+
+        tool = _DIGEST_COMMANDS.get(algorithm)
+        if tool is not None:
+            output = self._run(tool, "--", self._remotePath(file.path))
+            if output is not None:
+                # Lines for names containing a backslash or newline are prefixed with "\"
+                return output.split()[0].lstrip("\\")
+
+        # No tool for it (e.g. CRC32) or commands unavailable - hash over SFTP
+        return super()._digest(file, algorithm)

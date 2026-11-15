@@ -1,10 +1,11 @@
-"""Test the SFTP manager against an in-process SFTP server"""
+"""Test the SFTP manager - and the SSH manager built on it, which must behave the same - against an in-process server"""
 
 import asyncio
 import datetime
 import hashlib
 import os
 import pickle
+import sys
 
 import paramiko
 import pytest
@@ -12,8 +13,19 @@ import pytest
 import stow
 import stow.exceptions
 from stow.managers.sftp import SFTP
+from stow.managers.ssh import SSH
 
 from .sftp_server import HOME, PASSWORD, USERNAME, LocalSFTPServer, host_key
+
+
+# The manager class under test - every test here runs for both
+MANAGER: type[SFTP] = SFTP
+
+
+@pytest.fixture(autouse=True, params=[SFTP, SSH], ids=["sftp", "ssh"])
+def manager_class(request, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "MANAGER", request.param)
+    return request.param
 
 
 @pytest.fixture
@@ -24,6 +36,7 @@ def server(tmp_path):
 
 
 def connect(server: LocalSFTPServer, **kwargs) -> SFTP:
+    """Connect the manager under test to the server"""
     options = {
         "port": server.port,
         "username": USERNAME,
@@ -34,7 +47,7 @@ def connect(server: LocalSFTPServer, **kwargs) -> SFTP:
         "ssh_config": False,
     }
     options.update(kwargs)
-    return SFTP("127.0.0.1", **options)
+    return MANAGER("127.0.0.1", **options)
 
 
 @pytest.fixture
@@ -75,12 +88,13 @@ def tree(path) -> dict[str, bytes | None]:
 
 
 def test_identity(sftp, server):
-    assert sftp.protocol == "sftp"
+    protocol = MANAGER.__name__.lower()
+    assert sftp.protocol == protocol
     assert sftp.root == "/"
-    assert repr(sftp) == f"<Manager(SFTP): stow@127.0.0.1:{server.port}>"
+    assert repr(sftp) == f"<Manager({MANAGER.__name__}): stow@127.0.0.1:{server.port}>"
     assert (
         sftp.abspath("/home/stow/a b.txt")
-        == f"sftp://stow@127.0.0.1:{server.port}/home/stow/a%20b.txt"
+        == f"{protocol}://stow@127.0.0.1:{server.port}/home/stow/a%20b.txt"
     )
     assert sftp.config == {
         "host": "127.0.0.1",
@@ -134,7 +148,7 @@ def test_ssh_config_alias(server, tmp_path):
         f"Host remote-alias\n    HostName 127.0.0.1\n    Port {server.port}\n    User {USERNAME}\n"
     )
 
-    manager = SFTP(
+    manager = MANAGER(
         "remote-alias",
         password=PASSWORD,
         allow_agent=False,
@@ -142,7 +156,9 @@ def test_ssh_config_alias(server, tmp_path):
         host_key_policy="auto_add",
         ssh_config=str(config),
     )
-    assert repr(manager) == f"<Manager(SFTP): stow@127.0.0.1:{server.port}>"
+    assert (
+        repr(manager) == f"<Manager({MANAGER.__name__}): stow@127.0.0.1:{server.port}>"
+    )
     assert manager.exists(HOME)
 
 
@@ -438,9 +454,9 @@ def test_open_and_localise(sftp):
 
 
 def test_sync(sftp, local, server):
-    # NOTE sync resolves a plain string destination on the local filesystem - pass the artefact
-    destination = sftp.mkdir("/home/stow/data")
-    sftp.sync(stow.artefact(str(local)), destination)
+    # A plain path destination is on this manager - it doesn't exist yet so the whole source is put
+    sftp.sync(stow.artefact(str(local)), "/home/stow/data")
+    destination = "/home/stow/data"
 
     def files(path):
         return {k: v for k, v in tree(path).items() if v is not None}
@@ -458,7 +474,7 @@ def test_sync(sftp, local, server):
 
 def test_stateless_url(server, local):
     url = (
-        f"sftp://{USERNAME}:{PASSWORD}@127.0.0.1:{server.port}/home/stow/data"
+        f"{MANAGER.__name__.lower()}://{USERNAME}:{PASSWORD}@127.0.0.1:{server.port}/home/stow/data"
         "?host_key_policy=auto_add&allow_agent=false&look_for_keys=false"
     )
 
@@ -469,5 +485,5 @@ def test_stateless_url(server, local):
     assert stow.get(file_url) == b"b" * 20
 
     parsed = stow.parseURL(file_url)
-    assert isinstance(parsed.manager, SFTP)
+    assert type(parsed.manager) is MANAGER
     assert parsed.relpath == "/home/stow/data/sub/b.txt"

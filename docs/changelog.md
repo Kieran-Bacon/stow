@@ -4,6 +4,11 @@
 
 ### Added
 
+- `sftp` manager (`stow.managers.sftp.SFTP`) for remote machines over SFTP, reading `~/.ssh/config`, verifying host
+  keys, and transferring in parallel over a bounded pool of SFTP sessions. Requires `paramiko`.
+- `ssh` manager rewritten on top of `sftp`: transfers over SFTP, with quoted shell commands for server side `cp`,
+  batched `rm -rf` and digests, falling back to SFTP when commands aren't permitted. Its constructor now takes the
+  `sftp` manager's arguments, and unknown host keys are rejected by default.
 - Async API: `aget`, `aput`, `acp`, `amv`, `arm`, `als`, `aiterls` and `async_sync`, on `Manager` and at module level
   (`await stow.aput(...)`).
 - `stow.runtime` - the process-wide `Runtime` (`stow.get_runtime()`) owning the I/O thread pool and the background

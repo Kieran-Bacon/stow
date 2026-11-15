@@ -178,7 +178,7 @@ class SFTP(RemoteManager):
         super().__init__()
 
     def __repr__(self):
-        return f"<Manager(SFTP): {self._netloc()}{self._path}>"
+        return f"<Manager({type(self).__name__}): {self._netloc()}{self._path}>"
 
     # ---------------------------------------------------------------------------------------------------- connection
 
@@ -357,7 +357,7 @@ class SFTP(RemoteManager):
     def _abspath(self, managerPath: str) -> str:
         return urllib.parse.urlunparse(
             (
-                "sftp",
+                self.protocol,
                 self._netloc(),
                 urllib.parse.quote(self._remotePath(managerPath)),
                 "",
@@ -1156,7 +1156,7 @@ class SFTP(RemoteManager):
     ) -> tuple[dict[str, Any], str]:
 
         if not url.hostname:
-            raise ValueError(f"No host given in sftp url: {url.geturl()}")
+            raise ValueError(f"No host given in url: {url.geturl()}")
 
         query = urllib.parse.parse_qs(url.query)
 
@@ -1186,9 +1186,20 @@ class SFTP(RemoteManager):
             "look_for_keys": boolean("look_for_keys"),
         }
 
+        signature.update(cls._signatureFromQuery(single, boolean))
+
         return {
             k: v for k, v in signature.items() if v is not None
         }, urllib.parse.unquote(url.path) or "/"
+
+    @classmethod
+    def _signatureFromQuery(
+        cls,
+        single: Callable[[str], str | None],
+        boolean: Callable[[str], bool | None],
+    ) -> dict[str, Any]:
+        """Extra manager arguments read from a url's query - for subclasses"""
+        return {}
 
     @property
     def protocol(self) -> str:
@@ -1203,22 +1214,28 @@ class SFTP(RemoteManager):
         return dict(self._config)
 
     class CommandLineConfig(AbstractCommandLineConfig):
+        """CLI options - prefixed with the manager's name (--sftp-host, --ssh-host, ...) so subclasses don't clash"""
+
         def __init__(self, manager: type[SFTP]):
             self._manager = manager
+            self._prefix = manager.__name__.lower()
 
-        @staticmethod
-        def arguments() -> list[tuple[tuple[str, ...], dict[str, Any]]]:
+        def arguments(self) -> list[tuple[tuple[str, ...], dict[str, Any]]]:
+            p = self._prefix
             return [
-                (("--sftp-host",), {"help": "The host to connect to over SFTP"}),
-                (("--sftp-port",), {"type": int, "help": "The SSH port (default 22)"}),
-                (("--sftp-username",), {"help": "The user to log in as"}),
-                (("--sftp-password",), {"help": "The user's password"}),
                 (
-                    ("--sftp-key",),
+                    (f"--{p}-host",),
+                    {"help": f"The host to connect to over {p.upper()}"},
+                ),
+                ((f"--{p}-port",), {"type": int, "help": "The SSH port (default 22)"}),
+                ((f"--{p}-username",), {"help": "The user to log in as"}),
+                ((f"--{p}-password",), {"help": "The user's password"}),
+                (
+                    (f"--{p}-key",),
                     {"help": "Path to a private key to authenticate with"},
                 ),
                 (
-                    ("--sftp-host-key-policy",),
+                    (f"--{p}-host-key-policy",),
                     {
                         "help": "How to treat an unknown host key: reject (default), warn or auto_add"
                     },
@@ -1226,16 +1243,17 @@ class SFTP(RemoteManager):
             ]
 
         def initialise(self, kwargs: dict[str, Any]):
-            if not kwargs.get("sftp_host"):
+            p = self._prefix
+            if not kwargs.get(f"{p}_host"):
                 raise ValueError(
-                    "--sftp-host is required to use the sftp manager without a url"
+                    f"--{p}-host is required to use the {p} manager without a url"
                 )
 
             return self._manager(
-                kwargs["sftp_host"],
-                port=kwargs.get("sftp_port"),
-                username=kwargs.get("sftp_username"),
-                password=kwargs.get("sftp_password"),
-                key_filename=kwargs.get("sftp_key"),
-                host_key_policy=kwargs.get("sftp_host_key_policy") or "reject",
+                kwargs[f"{p}_host"],
+                port=kwargs.get(f"{p}_port"),
+                username=kwargs.get(f"{p}_username"),
+                password=kwargs.get(f"{p}_password"),
+                key_filename=kwargs.get(f"{p}_key"),
+                host_key_policy=kwargs.get(f"{p}_host_key_policy") or "reject",
             )

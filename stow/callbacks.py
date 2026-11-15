@@ -5,7 +5,8 @@ import logging
 import os
 import queue
 import typing
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 import tqdm
 import tqdm.notebook
