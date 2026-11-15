@@ -145,11 +145,14 @@ And with that you can handle configurations files being stored locally, on s3, o
 
 ## Installation
 
-You can get stow by:
+Install `stow` with the extras for the storage backends you use:
 
 ```bash
-$ pip install stow
-$ pip install stow==1.0.0
+pip install stow               # local filesystem and the `stow` command line
+pip install "stow[s3]"         # + Amazon S3
+pip install "stow[sftp,ssh]"   # + remote machines over SFTP/SSH
+pip install "stow[k8s]"        # + Kubernetes pods
+pip install "stow[all]"        # every backend
 ```
 
 To use `stow`, simply import the package and begin to use its rich interface

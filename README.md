@@ -4,17 +4,26 @@ Documentation can be found in [docs/index.md](docs/index.md)
 
 Change log can be found here [docs/changelog.md](docs/changelog.md)
 
-## Running docs
+## Development
 
-```
-mkdocs serve
-```
+`uv sync` installs stow with every backend plus the test and docs tools.
 
 ## Running tests
 
-Run the tests with coverage and profiling on
+```
+uv run pytest
+uv run pytest --cov --cov-report html
+```
+
+## Running docs
 
 ```
-pytest --cov-config=.coveragerc --cov=stow --cov-report html tests/
-pytest --cov-config=.coveragerc --cov=stow --cov-report html --profile --profile-svg tests/
+uv run zensical serve
+```
+
+## Publishing
+
+```
+uv build
+uv publish
 ```

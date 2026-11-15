@@ -122,7 +122,7 @@ You can configure how stow will write new object's storage class into a bucket b
 
 ## SFTP
 
-Manage the filesystem of a remote machine over SFTP, the file transfer subsystem of SSH. Requires `paramiko`.
+Manage the filesystem of a remote machine over SFTP, the file transfer subsystem of SSH. Install with `pip install "stow[sftp]"`.
 
 ```python
 from stow.managers.sftp import SFTP

@@ -1504,15 +1504,6 @@ wheels = [
 ]
 
 [[package]]
-name = "pyini"
-version = "0.1.1"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/95/2c/a041b43df337c0e046655c76b1252ed86b56d840d63a0c6ffb134f9a8ea2/pyini-0.1.1.tar.gz", hash = "sha256:d6a4b2f63e15a77b29c9e2466e949053f24e0193807fadba5aa4b5f8c4aaa318", size = 8329, upload-time = "2020-01-03T22:26:42.853Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/48/81/7dedf2b70a27c07612e3db36836e7a6cf2ef94920c83fd6455be0d4819a4/pyini-0.1.1-py3-none-any.whl", hash = "sha256:8a23be4fba62ac65874ab2919b151c8293f002e7c3cc4841e7f00dde0400d78a", size = 12317, upload-time = "2020-01-03T22:26:41.435Z" },
-]
-
-[[package]]
 name = "pymdown-extensions"
 version = "13.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1716,28 +1707,21 @@ wheels = [
 name = "stow"
 version = "1.4.2"
 source = { editable = "." }
+default-groups = ["docs", "test"]
 dependencies = [
+    { name = "click" },
+    { name = "click-option-group" },
     { name = "tqdm" },
 ]
 
-[package.dev-dependencies]
+[package.optional-dependencies]
 all = [
     { name = "boto3" },
-    { name = "click" },
-    { name = "click-option-group" },
     { name = "google-api-python-client" },
     { name = "google-auth-httplib2" },
     { name = "google-auth-oauthlib" },
     { name = "kubernetes" },
     { name = "paramiko" },
-]
-cli = [
-    { name = "click" },
-    { name = "click-option-group" },
-]
-docs = [
-    { name = "mkdocstrings-python" },
-    { name = "zensical" },
 ]
 drive = [
     { name = "google-api-python-client" },
@@ -1756,59 +1740,49 @@ sftp = [
 ssh = [
     { name = "paramiko" },
 ]
+
+[package.dev-dependencies]
+docs = [
+    { name = "mkdocstrings-python" },
+    { name = "zensical" },
+]
 test = [
     { name = "boto3-stubs", extra = ["s3"] },
-    { name = "click" },
-    { name = "click-option-group" },
     { name = "crc32c" },
     { name = "moto", extra = ["s3"] },
-    { name = "paramiko" },
-    { name = "pyini" },
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "stow", extra = ["all"] },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "tqdm" }]
+requires-dist = [
+    { name = "boto3", marker = "extra == 's3'" },
+    { name = "click" },
+    { name = "click-option-group" },
+    { name = "google-api-python-client", marker = "extra == 'drive'" },
+    { name = "google-auth-httplib2", marker = "extra == 'drive'" },
+    { name = "google-auth-oauthlib", marker = "extra == 'drive'" },
+    { name = "kubernetes", marker = "extra == 'k8s'" },
+    { name = "paramiko", marker = "extra == 'sftp'" },
+    { name = "paramiko", marker = "extra == 'ssh'" },
+    { name = "stow", extras = ["s3", "sftp", "ssh", "k8s", "drive"], marker = "extra == 'all'" },
+    { name = "tqdm" },
+]
+provides-extras = ["s3", "sftp", "ssh", "k8s", "drive", "all"]
 
 [package.metadata.requires-dev]
-all = [
-    { name = "boto3" },
-    { name = "click" },
-    { name = "click-option-group" },
-    { name = "google-api-python-client" },
-    { name = "google-auth-httplib2" },
-    { name = "google-auth-oauthlib" },
-    { name = "kubernetes" },
-    { name = "paramiko" },
-]
-cli = [
-    { name = "click" },
-    { name = "click-option-group" },
-]
 docs = [
     { name = "mkdocstrings-python", specifier = ">=2.0.11" },
     { name = "zensical", specifier = ">=0.1.1" },
 ]
-drive = [
-    { name = "google-api-python-client" },
-    { name = "google-auth-httplib2" },
-    { name = "google-auth-oauthlib" },
-]
-k8s = [{ name = "kubernetes" }]
-s3 = [{ name = "boto3" }]
-sftp = [{ name = "paramiko" }]
-ssh = [{ name = "paramiko" }]
 test = [
     { name = "boto3-stubs", extras = ["s3"] },
-    { name = "click" },
-    { name = "click-option-group" },
     { name = "crc32c" },
     { name = "moto", extras = ["s3"], specifier = ">=4.1.5.dev40" },
-    { name = "paramiko" },
-    { name = "pyini" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-cov" },
+    { name = "stow", extras = ["all"] },
 ]
 
 [[package]]

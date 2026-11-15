@@ -1,6 +1,11 @@
-__version__ = "1.3.0"
-
+import importlib.metadata as _metadata
 import os
+
+try:
+    __version__ = _metadata.version("stow")
+except _metadata.PackageNotFoundError:  # pragma: no cover - running from a source tree that isn't installed
+    __version__ = "0+unknown"
+
 
 from . import callbacks, exceptions
 from .artefacts import Artefact, ArtefactOrPathLike, ArtefactType, Directory, File
