@@ -1,6 +1,6 @@
 # Managers
 
-Every manager presents the same interface so that code can be abstracted from the chosen storage backend. This interface is outlined [here](/reference/stow.manager).
+Every manager presents the same interface so that code can be abstracted from the chosen storage backend. This interface is outlined [here](reference/manager.md).
 
 <p role="list-header">There are three ways to use a manager:</p>
 1. Use the stateless interface using manager prefix and parameters;
@@ -17,7 +17,7 @@ Managers | import path | protocol
 --- | --- | ---
 [Filesystem](#local-filesystem) | stow.managers.FS |
 [AWS S3](#amazon-s3) | stow.managers.S3 | _s3_
-[Secure Shell ](secure-shell) | stow.managers.SSH | _ssh_
+[Secure Shell](#secure-shell) | stow.managers.SSH | _ssh_
 
 ```python
 fs = stow.connect(manager_name="FS", path="~/Documents")

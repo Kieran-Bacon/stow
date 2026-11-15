@@ -1,7 +1,5 @@
 import enum
-from typing import Optional, Union
-
-from typing_extensions import Self
+from typing import Optional, Self, Union
 
 
 class StorageClassInterface(enum.Enum):

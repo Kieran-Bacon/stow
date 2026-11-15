@@ -383,9 +383,9 @@ class Directory(Artefact):
     Args:
         manager (stow.Manager): The manager this directory object belongs to
         path (str): the manager relative path for the object
-        contents (set): collection of artefacts which reside within this directory
-        *,
-        collected (bool): Toggle as to whether the directory contents has been collected (false when JIT Loading)
+        createdTime: When the directory was created (if known)
+        modifiedTime: When the directory was last modified (if known)
+        accessedTime: When the directory was last accessed (if known)
     """
 
     def __init__(
@@ -523,10 +523,10 @@ class Directory(Artefact):
         callback: AbstractCallback = DefaultCallback(),
         ignore_missing: bool = False,
     ):
-        """Remove an artefact at the given location
+        """Remove artefacts within this directory, or the directory itself when no paths are given
 
         Args:
-            artefact: Path that is to be deleted
+            paths: Paths relative to this directory that are to be deleted
             recursive: If the target is a directory, whether to delete recursively the directories contents
 
         Raises:
@@ -554,10 +554,9 @@ class Directory(Artefact):
         """Create a generator over the contents of this object (or sub-directory)
 
         Args:
-            path (str) = None: A prefix to objects in this object to be listed
-            recursive (bool) = False: List contents of directories if True
-            *,
-            ignore_missing (bool) = False: Do not raise ArtefactNotFound if target doesn't exist
+            path (str): A prefix to objects in this object to be listed
+            recursive (bool): List contents of directories if True
+            ignore_missing (bool): Do not raise ArtefactNotFound if target doesn't exist
 
         Returns:
             Generator[Artefact]: A generator of artefact objects, generating according to the

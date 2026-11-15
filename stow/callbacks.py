@@ -14,12 +14,8 @@ log = logging.getLogger(__name__)
 
 
 class AbstractCallback(abc.ABC):  # pragma: no cover
-    """The base interface for callbacks to be passed to stow interface. Called by the manager when
-    transfer is occuring.
-
-    Args:
-        artefact (Artefact): The artefact that is being uploaded/downloaded
-        is_downloading (bool) = True: Toggled by the manager depending on what activity is happening
+    """The base interface for callbacks passed to stow transfers. The manager calls it as artefacts are reviewed,
+    written and deleted, and asks it for a byte transfer callable for each file transferred.
     """
 
     @abc.abstractmethod

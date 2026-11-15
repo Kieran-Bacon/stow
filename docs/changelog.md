@@ -28,6 +28,15 @@
 - Moving a single local file to S3 now removes the local file.
 - S3 directory uploads no longer share one tagging/metadata dict between files.
 - S3 recursive listing of a prefix with more objects than `s3_max_keys` no longer fails.
+- `stow` no longer imports `typing_extensions`, which was not a declared dependency.
+
+### Documentation
+
+- Moved the documentation to [Zensical](https://zensical.org) with mkdocstrings, built on Read the Docs with `uv`.
+  Build locally with `uv run --group docs zensical serve`.
+- Rebuilt the API reference from docstrings, and added an "Async & concurrency" guide and a rewritten
+  "Writing a manager" guide.
+- Documentation dependencies moved to a `docs` dependency group.
 
 ## [1.4.2] - 2025-01-09
 

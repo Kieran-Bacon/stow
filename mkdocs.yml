@@ -1,26 +1,83 @@
 site_name: Stow
-# theme: readthedocs
+site_description: stow artefacts anywhere, with ease
+site_url: https://stow.readthedocs.io/en/latest/
+repo_url: https://github.com/Kieran-Bacon/stow
+repo_name: Kieran-Bacon/stow
+edit_uri: edit/develop/docs/
+
 theme:
-    name: material
-markdown_extensions:
-    - tables
-    - attr_list
-# extra_css: [static/css/main.css]
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - navigation.indexes
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: lucide/sun
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: lucide/moon
+        name: Switch to light mode
+
 nav:
-    - Home: index.md
-    - Managers: managers.md
-    - Extending: extending.md
-    - Changelog: changelog.md
-    - Examples: examples.md
-    # - CLI: cli.md
-    - FAQ: faq.md
-    - Reference:
-        - stow: reference/stow.md
-        - stow.manager: reference/stow.manager.md
-        # - stow.managers: reference/stow.managers.md
-        - stow.artefacts: reference/stow.artefacts.md
-        - stow.exceptions: reference/stow.exceptions.md
+  - Home: index.md
+  - Guides:
+      - Async & concurrency: async.md
+      - Managers: managers.md
+      - Examples: examples.md
+      - Command line: cli.md
+      - Writing a manager: extending.md
+      - FAQ: faq.md
+  - API reference:
+      - reference/index.md
+      - Manager: reference/manager.md
+      - Artefacts: reference/artefacts.md
+      - Runtime: reference/runtime.md
+      - Callbacks: reference/callbacks.md
+      - Exceptions: reference/exceptions.md
+      - Manager backend interface: reference/backend.md
+  - Changelog: changelog.md
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+
 plugins:
-    - search # necessary for search to work
-    # - mkapi
-    - mkdocstrings
+  - search
+  - mkdocstrings:
+      default_handler: python
+      handlers:
+        python:
+          inventories:
+            - https://docs.python.org/3/objects.inv
+          options:
+            docstring_style: google
+            members_order: source
+            filters: ["!^_"]
+            merge_init_into_class: true
+            separate_signature: true
+            show_signature_annotations: true
+            signature_crossrefs: true
+            show_root_heading: true
+            show_root_full_path: false
+            show_symbol_type_heading: true
+            show_symbol_type_toc: true
+            show_source: false
+            heading_level: 2

@@ -83,7 +83,7 @@ class Manager(AbstractManager):
         the given name `manager` entry name.
 
         Args:
-            manager: The name of the `Manager` class to be returned
+            manager_name: The name of the `Manager` class to be returned
 
         Returns:
             Manager: The `Manager` class for the manager name provided
@@ -387,8 +387,9 @@ class Manager(AbstractManager):
     ) -> ArtefactType:
         """Fetch an artefact object for the given path
 
-        Params:
-            stowPath: Manager relative path to artefact
+        Args:
+            path: Path (or URL) to the artefact
+            type: Require the artefact to be of this type
 
         Returns:
             Arefact: The artefact object
@@ -749,6 +750,17 @@ class Manager(AbstractManager):
         )
 
     def get_tags(self, artefact: ArtefactOrPathLike) -> dict[str, str]:
+        """Return the tags set on an artefact.
+
+        Args:
+            artefact: The artefact or path whose tags are fetched
+
+        Returns:
+            dict[str, str]: The artefact's tags
+
+        Raises:
+            NotImplementedError: If the artefact's manager does not support tags
+        """
         manager, artefact, _ = self._splitArtefactForm(
             artefact, load=False, require=True, external=False
         )
@@ -757,12 +769,35 @@ class Manager(AbstractManager):
     def set_tags(
         self, artefact: ArtefactOrPathLike, metadata: Metadata
     ) -> dict[str, str]:
+        """Replace the tags on an artefact.
+
+        Args:
+            artefact: The artefact or path to tag - it must exist
+            metadata: The tags to set. Values may be callables taking the artefact and returning a string
+
+        Returns:
+            dict[str, str]: The tags now set on the artefact
+
+        Raises:
+            NotImplementedError: If the artefact's manager does not support tags
+        """
         manager, artefact, _ = self._splitArtefactForm(
             artefact, load=False, require=True, external=False
         )
         return manager._set_tags(artefact, metadata)
 
     def get_metadata(self, artefact: ArtefactOrPathLike) -> dict[str, str]:
+        """Return the metadata stored with an artefact.
+
+        Args:
+            artefact: The artefact or path whose metadata is fetched
+
+        Returns:
+            dict[str, str]: The artefact's metadata
+
+        Raises:
+            NotImplementedError: If the artefact's manager does not support metadata
+        """
         manager, artefact, _ = self._splitArtefactForm(
             artefact, load=False, require=True, external=False
         )
@@ -771,6 +806,18 @@ class Manager(AbstractManager):
     def set_metadata(
         self, artefact: ArtefactOrPathLike, metadata: Metadata
     ) -> dict[str, str]:
+        """Replace the metadata stored with an artefact.
+
+        Args:
+            artefact: The artefact or path to update - it must exist
+            metadata: The metadata to set. Values may be callables taking the artefact and returning a string
+
+        Returns:
+            dict[str, str]: The metadata now set on the artefact
+
+        Raises:
+            NotImplementedError: If the artefact's manager does not support metadata
+        """
         manager, artefact, _ = self._splitArtefactForm(
             artefact, load=False, require=True, external=False
         )
@@ -783,7 +830,7 @@ class Manager(AbstractManager):
         Does not handle protocols
 
         Args:
-            artefact: Artefact or path whose existence is to be checked
+            artefacts: Artefacts or paths whose existence is to be checked - all must exist
 
         Returns:
             bool: True if artefact exists else False
@@ -1023,7 +1070,19 @@ class Manager(AbstractManager):
         artefact: File | str,
         algorithm: HashingAlgorithm = HashingAlgorithm.MD5,
     ):
+        """Return the hex digest of a file's contents, computed by its manager where possible.
 
+        Args:
+            artefact: The file or path to hash
+            algorithm: The hashing algorithm to use
+
+        Returns:
+            str: The hex digest
+
+        Raises:
+            TypeError: If the artefact is a directory
+            NotImplementedError: If the manager cannot provide the algorithm (S3 does not support MD5)
+        """
         manager, obj, _ = self._splitArtefactForm(artefact, external=False)
         if isinstance(obj, File):
             return manager._digest(obj, algorithm)
@@ -1080,9 +1139,9 @@ class Manager(AbstractManager):
 
         Args:
             source (Artefact|str): The source artefact to be downloaded
-            destination (str) = None: The local path to write the artefact. If None return file as bytes
-            overwrite (bool) = False: local directory protection - to overwrite a directory with overwrite must be True
-            max_concurrency (int) = None: Cap on in-flight transfers for this call
+            destination (str): The local path to write the artefact. If None return file as bytes
+            overwrite (bool): local directory protection - to overwrite a directory with overwrite must be True
+            max_concurrency (int): Cap on in-flight transfers for this call
 
         Return:
             Artefact|bytes: The local artefact downloaded, or the bytes of the source artefact.
@@ -1136,7 +1195,7 @@ class Manager(AbstractManager):
         accessed_time: TimestampLike | None = None,
         max_concurrency: int | None = None,
     ) -> ArtefactType | bytes:
-        """Async `get`"""
+        """Async version of [`get`][stow.manager.Manager.get], which documents the arguments."""
         runtime = get_runtime()
 
         with concurrency_limit(max_concurrency):
@@ -1270,8 +1329,7 @@ class Manager(AbstractManager):
         Args:
             source (Artefact, str, bytes): The artefact to be put, either artefact, path to file or file bytes.
             destination (Artefact, str): The artefact of the location object or the path to destination.
-            overwrite (bool) = False: Protection against overwritting directories
-            *,
+            overwrite (bool): Protection against overwritting directories
             tags (Dict[str,str]): Tags to write with the file artefacts
             metadata (Dict[str,str]): A dictionary of metadata to write with the file artefact
             callback (AbstractCallback): A callback method to monitor file upload progress
@@ -1313,7 +1371,7 @@ class Manager(AbstractManager):
         storage_class: StorageClass | None = None,
         max_concurrency: int | None = None,
     ) -> ArtefactType:
-        """Async `put`"""
+        """Async version of [`put`][stow.manager.Manager.put], which documents the arguments."""
         runtime = get_runtime()
 
         with concurrency_limit(max_concurrency):
@@ -1416,7 +1474,7 @@ class Manager(AbstractManager):
         content_type: str | None = None,
         max_concurrency: int | None = None,
     ) -> ArtefactType:
-        """Async `cp`"""
+        """Async version of [`cp`][stow.manager.Manager.cp], which documents the arguments."""
         return await self._transfer(
             source,
             destination,
@@ -1490,7 +1548,7 @@ class Manager(AbstractManager):
         storage_class: StorageClass | None = None,
         max_concurrency: int | None = None,
     ) -> ArtefactType:
-        """Async `mv`"""
+        """Async version of [`mv`][stow.manager.Manager.mv], which documents the arguments."""
         return await self._transfer(
             source,
             destination,
@@ -1583,8 +1641,8 @@ class Manager(AbstractManager):
 
         Args:
             artefacts (ArtefactOrPathLike): the objects which are to be deleted
-            recursive (bool) = False: whether to accept the deletion of a directory which has contents
-            ignore_missing (bool) = False: don't raise for artefacts that do not exist
+            recursive (bool): whether to accept the deletion of a directory which has contents
+            ignore_missing (bool): don't raise for artefacts that do not exist
             max_concurrency: Cap on in-flight deletes for this call
         """
         return get_runtime().run(
@@ -1605,7 +1663,7 @@ class Manager(AbstractManager):
         ignore_missing: bool = False,
         max_concurrency: int | None = None,
     ) -> None:
-        """Async `rm`"""
+        """Async version of [`rm`][stow.manager.Manager.rm], which documents the arguments."""
         with concurrency_limit(max_concurrency):
             groupedDeletes = await get_runtime().to_thread(
                 self._groupDeletes, artefacts, recursive, ignore_missing
@@ -1717,7 +1775,7 @@ class Manager(AbstractManager):
         callback: AbstractCallback = DefaultCallback(),
         max_concurrency: int | None = None,
     ) -> ArtefactType:
-        """Async `sync`"""
+        """Async version of [`sync`][stow.manager.Manager.sync], which documents the arguments."""
         runtime = get_runtime()
 
         if not check_modified_times and artefact_comparator is None:
@@ -1906,10 +1964,9 @@ class Manager(AbstractManager):
         """List contents of the directory path/artefact given.
 
         Args:
-            art (Directory/str): The Directory artefact or the relpath to the directory to be listed
-            recursive (bool) = False: Return subdirectory contents as well
-            *,
-            ignore_missing (bool) = False: Ignore whether the artefact exists, if it doesn't exist return empty generator
+            artefact (Directory/str): The Directory artefact or the relpath to the directory to be listed
+            recursive (bool): Return subdirectory contents as well
+            ignore_missing (bool): Ignore whether the artefact exists, if it doesn't exist return empty generator
 
         Returns:
             {Artefact}: The artefact objects which are within the directory
@@ -1933,7 +1990,7 @@ class Manager(AbstractManager):
         ignore_missing: bool = False,
         include_metadata: bool = False,
     ) -> typing.AsyncIterator[ArtefactType]:
-        """Async `iterls`"""
+        """Async version of [`iterls`][stow.manager.Manager.iterls], which documents the arguments."""
         try:
             manager, artPath = await get_runtime().to_thread(self._lsTarget, artefact)
         except exceptions.ArtefactNotFound:
@@ -1965,7 +2022,7 @@ class Manager(AbstractManager):
 
         Args:
             art (Directory/str): The Directory artefact or the relpath to the directory to be listed
-            recursive (bool) = False: Return subdirectory contents as well
+            recursive (bool): Return subdirectory contents as well
             ignore_missing: bool = False
 
         Returns:
@@ -1988,7 +2045,7 @@ class Manager(AbstractManager):
         ignore_missing: bool = False,
         include_metadata: bool = False,
     ) -> set[File | Directory]:
-        """Async `ls`"""
+        """Async version of [`ls`][stow.manager.Manager.ls], which documents the arguments."""
         return {
             artefact
             async for artefact in self.aiterls(
@@ -2007,8 +2064,8 @@ class Manager(AbstractManager):
 
         Args:
             path (str): Relpath to the location where a directory is to be created
-            ignore_exists (bool) = True: Whether to do nothing if a directory already exists
-            overwrite (bool) = False: Whether to overwrite the directory with an empty directory
+            ignore_exists (bool): Whether to do nothing if a directory already exists
+            overwrite (bool): Whether to overwrite the directory with an empty directory
 
         Returns:
             Directory: The directory at the given location - it may have been created as per the call
@@ -2048,8 +2105,8 @@ class Manager(AbstractManager):
         """Create a symbolic link
 
         Args:
-            artefact (Artefact): The concrete artefact the link points to
-            link (str): The path of the link - the link location
+            source (Artefact): The concrete artefact the link points to
+            destination (str): The path of the link - the link location
             soft (bool): Indicate whether the link should be soft (hard being the alternative)
 
         Returns:
@@ -2160,6 +2217,24 @@ class Manager(AbstractManager):
         return handle
 
     def localise(self, artefact: ArtefactOrPathLike) -> Localiser:
+        """Make an artefact available on the local filesystem for the duration of a `with` block.
+
+        Local artefacts are used in place. Remote artefacts are downloaded to a temporary location, and any changes
+        made to it - including creating or deleting it - are pushed back to the remote when the block exits. The
+        artefact doesn't need to exist beforehand.
+
+        Args:
+            artefact: The artefact or path (or URL) to localise
+
+        Returns:
+            Localiser: A context manager whose value is the local absolute path
+
+        Example:
+            ```python
+            with stow.localise("s3://example-bucket/image.jpg") as abspath:
+                cv2.imwrite(abspath, frame)
+            ```
+        """
 
         # Get the manager instance to handle the localise method
         manager, obj, path = self._splitArtefactForm(

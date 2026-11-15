@@ -3,7 +3,7 @@ from __future__ import annotations
 import urllib.parse
 from abc import abstractmethod
 from collections.abc import AsyncIterator, Generator
-from typing import Any, Self
+from typing import Any
 
 from ..artefacts import Artefact, ArtefactOrPathLike, ArtefactType, File, Metadata
 from ..callbacks import AbstractCallback
@@ -62,7 +62,7 @@ class AbstractManager:
         into the manager. If no object exists - return None
 
         Args:
-            abspath: The path for artefact on disk
+            managerPath: The manager relative path of the artefact
 
         Returns:
             typing.Union[Artefact, None]: The artefact object that represents the item on disk or None if nothing exists
@@ -101,7 +101,7 @@ class AbstractManager:
         """Fetch artefact metadata
 
         Args:
-            path (str): The manager relative path to the artefact
+            artefact: The artefact whose metadata is fetched
 
         Returns:
             Dict[str, str]: A dict of the metadata key values
@@ -152,9 +152,9 @@ class AbstractManager:
         Args:
             source: The source object and context that is to be downloaded
             destination: The local path to where the source is to be written
-            *,
-            Callback (AbstractCallback) = None: A callback class to be initialised by the
-                downloaded method, and passed bytes transfered counts.
+            callback (AbstractCallback): Progress callback - report bytes transferred and artefacts written
+            modified_time: The modified time to set on the downloaded artefact, if given
+            accessed_time: The accessed time to set on the downloaded artefact, if given
         """
 
     @abstractmethod
@@ -222,9 +222,9 @@ class AbstractManager:
         put method.
 
         Args:
-            fileBytes (bytes): files bytes
-            destinationAbsPath (str): Remote absolute path
-            TODO
+            fileBytes (bytes): The file's contents
+            destination (str): The manager path to write the file to
+            callback (AbstractCallback): Progress callback
         """
 
     @abstractmethod
@@ -292,32 +292,12 @@ class AbstractManager:
         *,
         include_metadata: bool = False,
     ) -> Generator[ArtefactType, None, None]:
-        """List all artefacts that are present at the directory objects location and add them into the manager.
+        """Yield the artefacts inside the directory at the manager path given.
 
         Args:
-            managerPath: the manager path to the directory whose content is to be indexed
-        """
-
-    @abstractmethod
-    def _overwrite(
-        self,
-        manager: Self,
-        artefact: ArtefactType | None,
-        overwrite: bool,
-        callback: AbstractCallback,
-    ):
-        """Signals that the provided argument is about to be overwritten - take any actions necessary to permit that to
-        happen or raise error if not acceptable.
-
-        Default manager behaviour is governed by environment variables
-        - SAFE_FILE_OVERWRITE
-        - SAFE_DIRECTORY_OVERWRITE
-        If not safe then they will be deleted via `rm` before writing
-
-        Args:
-            artefact: The artefact to be overwritten
-            overwrite (bool): The flag to indicate whether the user is agrees to overwrite
-            callback (AbstractCallback): A callback that could track the consequences
+            directory: the manager path to the directory whose contents are to be listed
+            recursive: also yield the contents of every subdirectory
+            include_metadata: load each file's metadata while listing (if the manager supports it)
         """
 
     @abstractmethod
