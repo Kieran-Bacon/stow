@@ -1,32 +1,12 @@
-import unittest
-from click.testing import CliRunner
-
 import os
 import tempfile
 import time
+import unittest
+
+from click.testing import CliRunner
+
 from stow.cli import cli
-
-
-# def test_error_entry_point_handled():
-
-#     import pkg_resources
-#     # Create the fake entry point definition
-#     ep = pkg_resources.EntryPoint.parse('dummy = dummy_module:DummyPlugin')
-
-#     # Create a fake distribution to insert into the global working_set
-#     d = pkg_resources.Distribution()
-
-#     # Add the mapping to the fake EntryPoint
-#     d._ep_map = {'stow_managers': {'dummy': ep}}
-
-#     # Add the fake distribution to the global working_set
-#     pkg_resources.working_set.add(d, 'dummy')
-
-#     from stow.cli import cli
-#     runner = CliRunner()
-#     result = runner.invoke(cli, ['--help'])
-#     assert result.exit_code == 0
-#     assert result.output == 'Hello Peter!\n'
+from tests.symlink_helpers import require_symlink_privileges
 
 class Test_CLI(unittest.TestCase):
 
@@ -164,6 +144,7 @@ class Test_CLI(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(source, 'directory')))
 
     def test_mklink(self):
+        require_symlink_privileges()
 
         with tempfile.TemporaryDirectory() as source:
 
@@ -313,5 +294,4 @@ class Test_CLI(unittest.TestCase):
             assert result.exit_code == 0
 
             self.assertSetEqual(set(), set(os.listdir(source)))
-
 

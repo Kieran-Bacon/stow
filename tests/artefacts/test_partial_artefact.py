@@ -1,9 +1,10 @@
-import pytest
+import os
+import tempfile
 import unittest
 
-import os
+import pytest
+
 import stow
-import tempfile
 
 from . import BasicSetup
 

@@ -1,21 +1,34 @@
-""" House utilities for the finding and creation of Managers """
+"""House utilities for the finding and creation of Managers"""
+from __future__ import annotations
 
-import os
 import dataclasses
 import datetime
+import os
 
-from typing import Union, Optional
+from .types import TimestampAble, TimestampLike
 
-from .types import TimestampLike, TimestampAble
 
 def timestampToFloat(timestampLike: TimestampLike) -> float:
-    return (timestampLike.timestamp() if isinstance(timestampLike, TimestampAble) else float(timestampLike))
+    return (
+        timestampLike.timestamp()
+        if isinstance(timestampLike, TimestampAble)
+        else float(timestampLike)
+    )
+
 
 def timestampToDatetime(timestamp: TimestampLike) -> datetime.datetime:
-    return datetime.datetime.fromtimestamp(timestampToFloat(timestamp), tz=datetime.timezone.utc)
+    return datetime.datetime.fromtimestamp(
+        timestampToFloat(timestamp), tz=datetime.timezone.utc
+    )
 
-def timestampToFloatOrNone(time: Optional[TimestampLike]) -> Union[float, None]:
-    return time if time is None else (time.timestamp() if isinstance(time, TimestampAble) else float(time))
+
+def timestampToFloatOrNone(time: TimestampLike | None) -> float | None:
+    return (
+        time
+        if time is None
+        else (time.timestamp() if isinstance(time, TimestampAble) else float(time))
+    )
+
 
 @dataclasses.dataclass
 class ArtefactModifiedAndAccessedTime:
@@ -26,12 +39,13 @@ class ArtefactModifiedAndAccessedTime:
         yield self.modified_time
         yield self.accessed_time
 
+
 def utime(
-        filepath: str,
-        modified_time: Optional[TimestampLike],
-        accessed_time: Optional[TimestampLike]
-    ) -> ArtefactModifiedAndAccessedTime:
-    """ Better utime interface for the updating of file times - defaults to preserving the original time and allowing
+    filepath: str,
+    modified_time: TimestampLike | None,
+    accessed_time: TimestampLike | None,
+) -> ArtefactModifiedAndAccessedTime:
+    """Better utime interface for the updating of file times - defaults to preserving the original time and allowing
 
     Behaviour:
         1. Pass both times and have them interpreted correctly and set on the file
@@ -40,15 +54,13 @@ def utime(
     """
 
     if modified_time is None:
-
         if accessed_time is None:
             # Neither time was set - update the file times to now (default)
             os.utime(filepath)
             stat = os.stat(filepath)
 
             return ArtefactModifiedAndAccessedTime(
-                timestampToDatetime(stat.st_mtime),
-                timestampToDatetime(stat.st_atime)
+                timestampToDatetime(stat.st_mtime), timestampToDatetime(stat.st_atime)
             )
 
         else:
@@ -58,8 +70,7 @@ def utime(
             os.utime(filepath, (timestampToFloat(accessed_time), float(stat.st_mtime)))
 
             return ArtefactModifiedAndAccessedTime(
-                timestampToDatetime(stat.st_mtime),
-                timestampToDatetime(accessed_time)
+                timestampToDatetime(stat.st_mtime), timestampToDatetime(accessed_time)
             )
 
     else:
@@ -73,16 +84,17 @@ def utime(
             stat = os.stat(filepath)
             os.utime(filepath, (float(stat.st_atime), timestampToFloat(modified_time)))
             return ArtefactModifiedAndAccessedTime(
-                timestampToDatetime(modified_time),
-                timestampToDatetime(stat.st_atime)
+                timestampToDatetime(modified_time), timestampToDatetime(stat.st_atime)
             )
 
         else:
             # Both have been updated - set new times on filepath
 
-            os.utime(filepath, (timestampToFloat(accessed_time), timestampToFloat(modified_time)))
+            os.utime(
+                filepath,
+                (timestampToFloat(accessed_time), timestampToFloat(modified_time)),
+            )
 
             return ArtefactModifiedAndAccessedTime(
-                timestampToDatetime(modified_time),
-                timestampToDatetime(accessed_time)
+                timestampToDatetime(modified_time), timestampToDatetime(accessed_time)
             )

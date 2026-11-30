@@ -1,16 +1,17 @@
 """ Test the file objects in stow """
 
-import pytest
-import unittest
-
+import datetime
 import os
 import pickle
 import tempfile
-import datetime
 import time
+import unittest
+
+import pytest
 
 import stow
 from stow.managers import FS
+from tests.symlink_helpers import require_symlink_privileges
 
 from . import BasicSetup
 
@@ -169,9 +170,8 @@ class Test_Files(BasicSetup, unittest.TestCase):
 
         file = self.manager["/file1"]
 
-        with file.localise() as abspath:
-            with open(abspath) as handle:
-                self.assertEqual(handle.read(), self.filetext)
+        with file.localise() as abspath, open(abspath) as handle:
+            self.assertEqual(handle.read(), self.filetext)
 
     def test_opening(self):
         file = self.manager['/file1']
@@ -193,6 +193,7 @@ class Test_Files(BasicSetup, unittest.TestCase):
             self.assertEqual(fh.read(), text)
 
     def test_isLink(self):
+        require_symlink_privileges()
 
         file: stow.File = self.manager['/file1']
         self.assertFalse(file.isLink())
@@ -234,4 +235,3 @@ class Test_Files(BasicSetup, unittest.TestCase):
         file.modifiedTime = new_modified_time
 
         self.assertEqual(datetime.datetime.fromtimestamp(new_modified_time, tz=datetime.timezone.utc), file.modifiedTime)
-

@@ -1,14 +1,19 @@
-# .readthedocs.yml
 # Read the Docs configuration file
 # See https://docs.readthedocs.io/en/stable/config-file/v2.html for details
 version: 2
 
-# Build documentation with MkDocs
-mkdocs:
- configuration: mkdocs.yml
-
-# Optionally set the version of Python and requirements required to build your docs
-python:
-  version: 3.8
-  install:
-    - requirements: docs/requirements.txt
+build:
+  os: ubuntu-24.04
+  tools:
+    python: "3.14"
+  # Zensical isn't a built-in Read the Docs builder, so the build is driven by commands: install the locked `docs`
+  # dependency group with uv, build, and copy the site to where Read the Docs serves HTML from. Only the `docs` group
+  # is installed: mkdocstrings reads the source statically, so the storage backends aren't needed.
+  commands:
+    - asdf plugin add uv
+    - asdf install uv latest
+    - asdf global uv latest
+    - uv sync --frozen --no-default-groups --group docs
+    - uv run --no-sync zensical build --clean --strict
+    - mkdir -p $READTHEDOCS_OUTPUT/html
+    - cp -r site/* $READTHEDOCS_OUTPUT/html/

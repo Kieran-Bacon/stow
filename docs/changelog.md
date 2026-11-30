@@ -1,5 +1,58 @@
 # Changelog
 
+## [2.0.0] - 2026-11-30
+
+### Added
+
+- `sftp` manager (`stow.managers.sftp.SFTP`) for remote machines over SFTP, reading `~/.ssh/config`, verifying host
+  keys, and transferring in parallel over a bounded pool of SFTP sessions. Requires `paramiko`.
+- `ssh` manager rewritten on top of `sftp`: transfers over SFTP, with quoted shell commands for server side `cp`,
+  batched `rm -rf` and digests, falling back to SFTP when commands aren't permitted. Its constructor now takes the
+  `sftp` manager's arguments, and unknown host keys are rejected by default.
+- Async API: `aget`, `aput`, `acp`, `amv`, `arm`, `als`, `aiterls` and `async_sync`, on `Manager` and at module level
+  (`await stow.aput(...)`).
+- `stow.runtime` - the process-wide `Runtime` (`stow.get_runtime()`) owning the I/O thread pool and the background
+  event loop. `get_runtime().configure(max_concurrency=...)` sizes the pool.
+- `max_concurrency` argument on every transfer to cap the number of in-flight tasks for that call.
+- Managers can override the async methods (`_aget`, `_aput`, `_acp`, `_amv`, `_arm`, `_als`) with native
+  implementations; by default they run the sync methods on the I/O pool.
+
+### Changed
+
+- The sync transfer methods (`get`, `put`, `cp`, `mv`, `rm`, `sync`) run the async implementation to completion.
+  Progress callbacks are called on stow's event loop thread (byte transfer callbacks still come from I/O threads).
+- S3 recursive listing runs one request per prefix concurrently.
+- `click` and `click-option-group` are now required dependencies, so the `stow` command works on a plain install.
+  The `cli` extra is gone.
+- `stow.__version__` is read from the installed package metadata (it previously reported 1.3.0).
+- The PyPI project description is now `README.md`, a short overview linking to the documentation, and the license
+  is declared with an SPDX expression (`Apache-2.0`).
+
+### Removed
+
+- `WorkerPoolConfig` and the `worker_config` argument on every method - use `max_concurrency` or the async API.
+- The unfinished Google Drive manager (`stow.managers.google`) and the `drive` extra.
+- `setup.cfg`, `.coveragerc` and `publish.bat` - `pyproject.toml` is the only packaging configuration. Publish with
+  `uv build && uv publish`.
+
+### Fixed
+
+- Moves only delete the source once everything has been written to the destination.
+- Moving a single local file to S3 now removes the local file.
+- S3 directory uploads no longer share one tagging/metadata dict between files.
+- S3 recursive listing of a prefix with more objects than `s3_max_keys` no longer fails.
+- `stow` no longer imports `typing_extensions`, which was not a declared dependency.
+- Backend extras (`stow[s3]`, `stow[sftp]`, `stow[ssh]`, `stow[k8s]`, `stow[all]`) are installable
+  again - they had been declared as development-only dependency groups.
+
+### Documentation
+
+- Moved the documentation to [Zensical](https://zensical.org) with mkdocstrings, built on Read the Docs with `uv`.
+  Build locally with `uv run zensical serve`.
+- Rebuilt the API reference from docstrings, and added an "Async & concurrency" guide and a rewritten
+  "Writing a manager" guide.
+- Documentation dependencies moved to a `docs` dependency group.
+
 ## [1.4.2] - 2025-01-09
 
 ### Fixed

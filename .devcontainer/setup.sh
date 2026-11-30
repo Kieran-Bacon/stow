@@ -1,2 +1,2 @@
 pip install --upgrade pip
-pip install -e .
+pip install -e ".[all]"

@@ -145,11 +145,14 @@ And with that you can handle configurations files being stored locally, on s3, o
 
 ## Installation
 
-You can get stow by:
+Install `stow` with the extras for the storage backends you use:
 
 ```bash
-$ pip install stow
-$ pip install stow==1.0.0
+pip install stow               # local filesystem and the `stow` command line
+pip install "stow[s3]"         # + Amazon S3
+pip install "stow[sftp,ssh]"   # + remote machines over SFTP/SSH
+pip install "stow[k8s]"        # + Kubernetes pods
+pip install "stow[all]"        # every backend
 ```
 
 To use `stow`, simply import the package and begin to use its rich interface
@@ -247,7 +250,7 @@ That being said, updates, overwrites, copies, and move operations will update th
 `Managers` do not expect to process protocols and path params when they are being used directly. `Managers` will internally use the unix style path standard for displaying and creating `Artefacts` paths. This means that a valid path is valid for all `Managers`.
 
 ```python
->>> manager = stow.connect(manager='s3', bucket='example-bucket')
+>>> manager = stow.connect(manager_name='s3', bucket='example-bucket')
 >>> manager['/directory/file1.txt']
 <stow.File: /directory/file1.txt modified(2021-04-07 18:14:11.473302+00:00) size(0 bytes)>
 >>> stow.artefact('s3://example-bucket/directory/file1.txt')
@@ -268,8 +271,8 @@ def managerAgnosticMethod(manager: stow.Manager):
         # do more stuff..
 
 
-s3 = stow.connect(manager='s3', bucket='example-bucket')
-ssh = stow.connect(manager='ssh', host='ec2....', username='ubuntu', ...)
+s3 = stow.connect(manager_name='s3', bucket='example-bucket')
+ssh = stow.connect(manager_name='ssh', host='ec2....', username='ubuntu', ...)
 
 managerAgnosticMethod(s3)
 managerAgnosticMethod(ssh)
@@ -325,7 +328,7 @@ with stow.localise("s3://example-bucket") as abspath:
 ```
 
 !!! Note
-    AWS credentials were setup for the user via one of the methods that can be read about <a href="https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-quickstart.html" target="_blank">__*here*__</a>. This allows `stow` to be able to communicate with s3 simply by using the qualified url for the artefacts. Otherwise, the IAM secret keys are required to be passed to the manager as keyword arguments which can be looked at in [managers](managers).
+    AWS credentials were setup for the user via one of the methods that can be read about <a href="https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-quickstart.html" target="_blank">__*here*__</a>. This allows `stow` to be able to communicate with s3 simply by using the qualified url for the artefacts. Otherwise, the IAM secret keys are required to be passed to the manager as keyword arguments which can be looked at in [managers](managers.md).
 
 ### No direct communication between remote managers
 

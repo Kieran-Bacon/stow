@@ -1,32 +1,28 @@
-import os
-import abc
-import time
-import typing
-import sys
-import errno
-import stat
-import datetime
-import urllib.parse
-from typing import Optional, Union
+from __future__ import annotations
 
 import binascii
+import datetime
+import errno
 import hashlib
+import os
+import stat
+import sys
+import urllib.parse
 
-if os.name == 'nt':
-    import ctypes
+if os.name == "nt":
+    pass
 
 else:
     import posix
 
-from ..artefacts import ArtefactType
-from .. import utils as utils
-from ..worker_config import WorkerPoolConfig
-from ..artefacts import Artefact, File, Directory, PartialArtefact
-from ..types import HashingAlgorithm
+from .. import exceptions, utils
+from ..artefacts import Artefact, ArtefactType, Directory, File, PartialArtefact
+from ..callbacks import AbstractCallback
 from ..manager.base_managers import LocalManager
-from ..callbacks import AbstractCallback, DefaultCallback
+from ..types import HashingAlgorithm
 
-if hasattr(os, 'listxattr'):
+if hasattr(os, "listxattr"):
+
     def _copyExtendedAttribues(src, dst, *, follow_symlinks=True):
         """Copy extended filesystem attributes from `src` to `dst`.
 
@@ -47,28 +43,32 @@ if hasattr(os, 'listxattr'):
                 value = os.getxattr(src, name, follow_symlinks=follow_symlinks)
                 os.setxattr(dst, name, value, follow_symlinks=follow_symlinks)
             except OSError as e:
-                if e.errno not in (errno.EPERM, errno.ENOTSUP, errno.ENODATA,
-                                   errno.EINVAL):
+                if e.errno not in (
+                    errno.EPERM,
+                    errno.ENOTSUP,
+                    errno.ENODATA,
+                    errno.EINVAL,
+                ):
                     raise
 else:
+
     def _copyExtendedAttribues(*args, **kwargs):
         pass
 
 
 class FS(LocalManager):
-    """ Wrap a local filesystem (a networked drive or local directory)
+    """Wrap a local filesystem (a networked drive or local directory)
 
     Args:
         path (str): The local relative path to where the manager is to be initialised
     """
 
-    SEPARATORS_STRING = ''.join(LocalManager.SEPARATORS)
+    SEPARATORS_STRING = "".join(LocalManager.SEPARATORS)
 
-
-    def __init__(self, path: str = ''):
+    def __init__(self, path: str = ""):
         self._drive, self._path = os.path.splitdrive(path)
 
-    if os.name == 'nt':
+    if os.name == "nt":
         COPY_BUFFER_SIZE = 1024 * 1024
 
     else:
@@ -77,37 +77,39 @@ class FS(LocalManager):
     def _abspath(self, path: str) -> str:
 
         abspath = os.path.join(
-            self._path or self.SEPARATOR,
-            path.lstrip(self.SEPARATORS_STRING)
+            self._path or self.SEPARATOR, path.lstrip(self.SEPARATORS_STRING)
         )
 
-        drive = self._drive
-        if os.name == 'nt' and len(abspath) > 258:
-            drive = '\\\\?\\' + drive
+        abspath = os.path.abspath(os.path.join(self._drive, abspath))
+        if os.name == "nt" and len(abspath) > 260:
+            abspath = "\\\\?\\" + abspath
 
-        return os.path.abspath(
-            os.path.join(
-                drive,
-                abspath
-            )
-        )
+        return abspath
 
     def _relative(self, abspath: str) -> str:
         _, path = os.path.splitdrive(abspath)
         return path.removeprefix(self._path) or self.SEPARATOR
-        # relpath = path.removeprefix(self._path)
-        # return self.SEPARATOR + relpath
 
     def _mklink(self, source: str, destination: str, soft: bool):
         if soft:
-            os.symlink(self._abspath(source), self._abspath(destination))
+            try:
+                os.symlink(self._abspath(source), self._abspath(destination))
+            except OSError as error:
+                if (
+                    error.errno in (errno.EACCES, errno.EPERM)
+                    or getattr(error, "winerror", None) == 1314
+                ):
+                    raise exceptions.OperationNotPermitted(
+                        f"Insufficient permission to create symbolic link at {destination}"
+                    ) from error
+                raise
         else:
             os.link(self._abspath(source), self._abspath(destination))
 
         return PartialArtefact(self, destination)
 
     def __repr__(self):
-        return '<Manager(FS)>'
+        return "<Manager(FS)>"
 
     def _exists(self, managerPath: str):
         return os.path.exists(self._abspath(managerPath))
@@ -121,10 +123,9 @@ class FS(LocalManager):
     def _isMount(self, directory: str):
         return os.path.ismount(self._abspath(directory))
 
-    def _identifyPath(self, entry: Union[str, os.DirEntry]):
+    def _identifyPath(self, entry: str | os.DirEntry):
 
         try:
-
             if isinstance(entry, str):
                 abspath = self._abspath(entry)
                 artefactStat = os.stat(abspath)
@@ -133,9 +134,15 @@ class FS(LocalManager):
                 artefactStat = entry.stat()
 
             # Export artefact created time information
-            createdTime = datetime.datetime.fromtimestamp(artefactStat.st_ctime, tz=datetime.timezone.utc)
-            modifiedTime = datetime.datetime.fromtimestamp(artefactStat.st_mtime, tz=datetime.timezone.utc)
-            accessedTime = datetime.datetime.fromtimestamp(artefactStat.st_atime, tz=datetime.timezone.utc)
+            createdTime = datetime.datetime.fromtimestamp(
+                artefactStat.st_ctime, tz=datetime.timezone.utc
+            )
+            modifiedTime = datetime.datetime.fromtimestamp(
+                artefactStat.st_mtime, tz=datetime.timezone.utc
+            )
+            accessedTime = datetime.datetime.fromtimestamp(
+                artefactStat.st_atime, tz=datetime.timezone.utc
+            )
 
             if stat.S_ISDIR(artefactStat.st_mode):
                 return Directory(
@@ -161,7 +168,7 @@ class FS(LocalManager):
 
     def _digest(self, file: File, algorithm: HashingAlgorithm):
 
-        with file.open('rb') as handle:
+        with file.open("rb") as handle:
             if algorithm is HashingAlgorithm.MD5:
                 return hashlib.md5(handle.read()).hexdigest()
             elif algorithm is HashingAlgorithm.CRC32:
@@ -171,14 +178,15 @@ class FS(LocalManager):
             elif algorithm is HashingAlgorithm.SHA256:
                 return hashlib.sha256(handle.read()).hexdigest()
             else:
-                raise NotImplementedError(f'{algorithm} hashing is not implemented')
+                raise NotImplementedError(f"{algorithm} hashing is not implemented")
 
-    def _defaultcopyfile(self, source: str, destination: str, sourceStat: os.stat_result, callback):
-        """ Generic why to copy file bytes to new location """
+    def _defaultcopyfile(
+        self, source: str, destination: str, sourceStat: os.stat_result, callback
+    ):
+        """Generic why to copy file bytes to new location"""
 
-        with open(source, 'rb') as source_handle:
-            with open(destination, 'wb') as destination_handle:
-
+        with open(source, "rb") as source_handle:
+            with open(destination, "wb") as destination_handle:
                 transfer = callback.get_bytes_transfer(destination, sourceStat.st_size)
                 while True:
                     buffer = source_handle.read(self.COPY_BUFFER_SIZE)
@@ -189,15 +197,16 @@ class FS(LocalManager):
 
         callback.written(source)
 
-    if os.name == 'nt':
-        def _copyfile(self, source: str, destination: str, sourceStat: os.stat_result, callback):
-            """ readinto()/memoryview() based variant of copyfile
-            """
+    if os.name == "nt":
+
+        def _copyfile(
+            self, source: str, destination: str, sourceStat: os.stat_result, callback
+        ):
+            """readinto()/memoryview() based variant of copyfile"""
 
             # Open the source and destination location
-            with open(source, 'rb') as source_handle:
-                with open(destination, 'wb') as destination_handle:
-
+            with open(source, "rb") as source_handle:
+                with open(destination, "wb") as destination_handle:
                     # Ensure that there is a need to transfer any data
                     source_length = sourceStat.st_size
                     if not source_length:
@@ -226,20 +235,19 @@ class FS(LocalManager):
 
             callback.written(source)
 
-    elif hasattr(posix, '_fcopyfile'):
+    elif hasattr(posix, "_fcopyfile"):
         # The implementation is MAC os - there is
 
         def _copyfile(self, source: str, destination: str, callback):
-            """ Copy a regular file content or metadata by using high-performance
+            """Copy a regular file content or metadata by using high-performance
             fcopyfile(3) syscall (macOS).
             """
-            with open(source, 'rb') as source_handle:
-                with open(destination, 'rb') as destination_handle:
-
+            with open(source, "rb") as source_handle:
+                with open(destination, "rb") as destination_handle:
                     posix._fcopyfile(
                         source_handle.fileno(),
                         destination_handle.fileno(),
-                        posix._COPYFILE_DATA
+                        posix._COPYFILE_DATA,
                     )
 
             callback.written(source)
@@ -247,25 +255,28 @@ class FS(LocalManager):
     elif hasattr(os, "sendfile"):
         # Linux with sendfile protocol
 
-        def _copyfile(self, source: str, destination: str, sourceStat: os.stat_result, callback):
+        def _copyfile(
+            self, source: str, destination: str, sourceStat: os.stat_result, callback
+        ):
 
-            with open(source, 'rb') as source_handle:
-                with open(destination, 'rb') as destination_handle:
-
+            with open(source, "rb") as source_handle:
+                with open(destination, "rb") as destination_handle:
                     infd = source_handle.fileno()
                     outfd = destination_handle.fileno()
 
                     try:
-                        blocksize = max(os.fstat(infd).st_size, 2 ** 23)  # min 8MiB
+                        blocksize = max(os.fstat(infd).st_size, 2**23)  # min 8MiB
                     except OSError:
-                        blocksize = 2 ** 27  # 128MiB
+                        blocksize = 2**27  # 128MiB
 
                     # On 32-bit architectures truncate to 1GiB to avoid OverflowError,
                     # see bpo-38319.
-                    if sys.maxsize < 2 ** 32:
-                        blocksize = min(blocksize, 2 ** 30)
+                    if sys.maxsize < 2**32:
+                        blocksize = min(blocksize, 2**30)
 
-                    transfer = callback.get_bytes_transfer(destination, sourceStat.st_size)
+                    transfer = callback.get_bytes_transfer(
+                        destination, sourceStat.st_size
+                    )
 
                     offset = 0
                     while True:
@@ -282,12 +293,14 @@ class FS(LocalManager):
                                 # does not support copies between regular files (only
                                 # sockets).
                                 self._copyfile = self._defaultcopyfile
-                                return self._defaultcopyfile(source, destination, callback=callback)
+                                return self._defaultcopyfile(
+                                    source, destination, callback=callback
+                                )
 
                             if err.errno == errno.ENOSPC:  # filesystem is full
                                 raise err from None
 
-                            raise err
+                            raise
                         else:
                             if sent == 0:
                                 break  # EOF
@@ -304,17 +317,25 @@ class FS(LocalManager):
         source: str,
         destination: str,
         sourceStat: os.stat_result,
-        modified_time: Optional[float] = None,
-        accessed_time: Optional[float] = None
-        ):
+        modified_time: float | None = None,
+        accessed_time: float | None = None,
+    ):
 
         # Set the times of the destination
         os.utime(
             destination,
             ns=(
-                (sourceStat.st_atime_ns if accessed_time is None else int(accessed_time*1e-3)),
-                (sourceStat.st_mtime_ns if modified_time is None else int(modified_time*1e-3)),
-            )
+                (
+                    sourceStat.st_atime_ns
+                    if accessed_time is None
+                    else int(accessed_time * 1e-3)
+                ),
+                (
+                    sourceStat.st_mtime_ns
+                    if modified_time is None
+                    else int(modified_time * 1e-3)
+                ),
+            ),
         )
 
         # Copy any other system attributes
@@ -325,12 +346,13 @@ class FS(LocalManager):
 
         return sourceStat
 
-    if os.name == 'posix':
+    if os.name == "posix":
 
         def _copystatsWrapper(function):
             def wrapped(source, destination, *args, **kwargs):
                 stat = function(source, destination, *args, **kwargs)
                 os.chflag(destination, stat.st_flags)
+
             return wrapped
 
         _copystats = _copystatsWrapper(_copystats)
@@ -341,9 +363,9 @@ class FS(LocalManager):
         destination: str,
         sourceStat: os.stat_result,
         callback: AbstractCallback,
-        modified_time: Optional[float] = None,
-        accessed_time: Optional[float] = None
-        ):
+        modified_time: float | None = None,
+        accessed_time: float | None = None,
+    ):
         callback.writing(1)
 
         # Ensure the desintation
@@ -352,8 +374,6 @@ class FS(LocalManager):
         # Scan the directory - Copy all the entries to the new location
         with os.scandir(source) as scandir_it:
             for entry in scandir_it:
-
-
                 subdestination = os.path.join(destination, entry.name)
                 entryStat = entry.stat()
 
@@ -364,10 +384,9 @@ class FS(LocalManager):
                         entryStat,
                         callback,
                         modified_time,
-                        accessed_time
+                        accessed_time,
                     )
                 else:
-
                     callback.writing(1)
                     sourceStat = entry.stat()
                     self._copyfile(
@@ -381,21 +400,14 @@ class FS(LocalManager):
                         subdestination,
                         entryStat,
                         modified_time,
-                        accessed_time
+                        accessed_time,
                     )
 
                     callback.written(1)
 
         # Copy the directory stats to the new location
-        self._copystats(
-            source,
-            destination,
-            sourceStat,
-            modified_time,
-            accessed_time
-        )
+        self._copystats(source, destination, sourceStat, modified_time, accessed_time)
         callback.written(source)
-
 
     def _get(
         self,
@@ -403,11 +415,10 @@ class FS(LocalManager):
         destination: str,
         *,
         callback: AbstractCallback,
-        modified_time: Optional[float] = None,
-        accessed_time: Optional[float] = None,
-        **kwargs
-        # worker_config: Optional[WorkerPoolConfig] = None,
-        ):
+        modified_time: float | None = None,
+        accessed_time: float | None = None,
+        **kwargs,
+    ):
 
         callback.writing(1)
 
@@ -423,69 +434,53 @@ class FS(LocalManager):
                 callback=callback,
             )
             self._copystats(
-                sourceAbspath,
-                destination,
-                sourceStat,
-                modified_time,
-                accessed_time
+                sourceAbspath, destination, sourceStat, modified_time, accessed_time
             )
             callback.written(destination)
 
         else:
-
             self._copytree(
                 sourceAbspath,
                 destination,
                 sourceStat,
                 callback=callback,
                 modified_time=modified_time,
-                accessed_time=accessed_time
+                accessed_time=accessed_time,
             )
 
     def _getBytes(self, source: Artefact, **kwargs) -> bytes:
         with open(self._abspath(source.path), "rb") as handle:
             return handle.read()
 
-    def _put(
+    async def _aput(
         self,
         source: Artefact,
         destination: str,
         /,
+        *,
         callback: AbstractCallback,
-        modified_time: Optional[float] = None,
-        accessed_time: Optional[float] = None,
-        worker_config: Optional[WorkerPoolConfig] = None,
+        modified_time: float | None = None,
+        accessed_time: float | None = None,
         delete_source: bool = False,
-        **kwargs
-        ):
-        """ For remote sources - we want to 'get' the artefact and place it directly at the destination location. This
-        is exactly what remote managers are expecting when get is called. As such, by relying on the `artefact.save`
-        which in turn calls get, we can handle local and remote managers by ensuring that our local get method copies
-        files to the destination, and remote managers download the data to target location.
+        **kwargs,
+    ):
+        """Async `_put` - download the source with its own manager's `aget`, so a remote source fans out natively."""
 
-        """
-
-        # Convert destination path
         destinationAbspath = self._abspath(destination)
 
-        # Save the source to the destination
-        # NOTE save calls the get method of the source manager - which is the most efficient method of dowloading
-        # the artefact to the local fs which is is trying todo.
-
-        source.save(
+        await source._manager.aget(
+            source,
             destinationAbspath,
+            overwrite=True,
             callback=callback,
             modified_time=modified_time,
             accessed_time=accessed_time,
-            worker_config=worker_config,
-            force=True
         )
 
-        # Trigger delete of source
         if delete_source:
-            source._manager._rm(source.path, callback=callback, worker_config=worker_config)
+            # aget only returns once everything is on disk
+            await source._manager._arm(source.path, callback=callback)
 
-        # Create a partial artefact for the newly downloaded file
         return PartialArtefact(self, destination)
 
     def _putBytes(
@@ -494,10 +489,10 @@ class FS(LocalManager):
         destination: str,
         *,
         callback,
-        modified_time: Optional[datetime.datetime] = None,
-        accessed_time: Optional[datetime.datetime] = None,
-        **kwargs
-        ):
+        modified_time: datetime.datetime | None = None,
+        accessed_time: datetime.datetime | None = None,
+        **kwargs,
+    ):
 
         callback.writing(1)
 
@@ -516,7 +511,11 @@ class FS(LocalManager):
 
         # Update the new artefact time if provided
         if any((modified_time, accessed_time)):
-            utils.utime(destinationAbspath, modified_time=modified_time, accessed_time=accessed_time)
+            utils.utime(
+                destinationAbspath,
+                modified_time=modified_time,
+                accessed_time=accessed_time,
+            )
 
         callback.written(1)
         return artefact
@@ -527,10 +526,10 @@ class FS(LocalManager):
         destination: str,
         *,
         callback: AbstractCallback,
-        modified_time: Optional[float] = None,
-        accessed_time: Optional[float] = None,
-        **kwargs
-        ):
+        modified_time: float | None = None,
+        accessed_time: float | None = None,
+        **kwargs,
+    ):
         return self._get(
             source,
             self._abspath(destination),
@@ -539,7 +538,14 @@ class FS(LocalManager):
             accessed_time=accessed_time,
         )
 
-    def _mv(self, source: ArtefactType, destination: str, *args, callback: AbstractCallback, **kwargs):
+    def _mv(
+        self,
+        source: ArtefactType,
+        destination: str,
+        *args,
+        callback: AbstractCallback,
+        **kwargs,
+    ):
 
         sourceAbspath = self._abspath(source.path)
         destinationAbspath = self._abspath(destination)
@@ -589,8 +595,8 @@ class FS(LocalManager):
             self._rmtree(directory_entry.path, callback=callback)
 
         for file_entry in file_entries:
-                os.remove(file_entry.path)
-                callback.deleted(file_entry.path)
+            os.remove(file_entry.path)
+            callback.deleted(file_entry.path)
 
         os.rmdir(path)
         callback.deleted(path)
@@ -612,11 +618,15 @@ class FS(LocalManager):
 
     def _cwd(self) -> str:
         _, path = os.path.splitdrive(os.getcwd())
-        return self.SEPARATOR + path.removeprefix(self._path) if path.startswith(self._path) else self.SEPARATOR
+        return (
+            self.SEPARATOR + path.removeprefix(self._path)
+            if path.startswith(self._path)
+            else self.SEPARATOR
+        )
 
     @property
     def protocol(self):
-        return 'FS'
+        return "FS"
 
     @property
     def root(self) -> str:
@@ -624,22 +634,23 @@ class FS(LocalManager):
 
     @property
     def config(self):
-        return {'path': os.path.join(self._drive, self._path)}
+        return {"path": os.path.join(self._drive, self._path)}
 
     @classmethod
     def _signatureFromURL(cls, url: urllib.parse.ParseResult):
-        return {'path': url.scheme and url.scheme + ':'}, os.path.join(os.getcwd(), url.path) if not os.path.isabs(url.path) else url.path
+        return {"path": url.scheme and url.scheme + ":"}, os.path.join(
+            os.getcwd(), url.path
+        ) if not os.path.isabs(url.path) else url.path
 
     class CommandLineConfig:
         def __init__(self, manager):
             self._manager = manager
 
         @staticmethod
-        def arguments() -> typing.List[typing.Tuple]:
+        def arguments() -> list[tuple]:
             return [
-                (('-r', '--root'), {'help': 'The root/cwd location of the manager'})
+                (("--root",), {"help": "The root/cwd location of the manager"}),
             ]
 
         def initialise(self, kwargs):
-            # return self._manager(kwargs.get('root',))
             return self._manager()

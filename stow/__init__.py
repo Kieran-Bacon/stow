@@ -1,15 +1,18 @@
-__version__ = "1.3.0"
-
+import importlib.metadata as _metadata
 import os
 
-from .types import TimestampAble, TimestampLike, StrOrPathLike
-from .artefacts import Artefact, File, Directory, ArtefactType, ArtefactOrPathLike
-from .types import HashingAlgorithm
+try:
+    __version__ = _metadata.version("stow")
+except _metadata.PackageNotFoundError:  # pragma: no cover - running from a source tree that isn't installed
+    __version__ = "0+unknown"
+
+
+from . import callbacks, exceptions
+from .artefacts import Artefact, ArtefactOrPathLike, ArtefactType, Directory, File
 from .manager import Manager
+from .runtime import Runtime, get_runtime
 from .storage_classes import StorageClass
-from .worker_config import WorkerPoolConfig
-from . import callbacks
-from . import exceptions
+from .types import HashingAlgorithm, StrOrPathLike, TimestampAble, TimestampLike
 
 # Expose the util functions
 
@@ -75,4 +78,12 @@ mv = Manager.mv
 digest = Manager.digest
 sync = Manager.sync
 rm = Manager.rm
+aget = Manager.aget
+aput = Manager.aput
+acp = Manager.acp
+amv = Manager.amv
+arm = Manager.arm
+als = Manager.als
+aiterls = Manager.aiterls
+async_sync = Manager.async_sync
 supports_unicode_filenames = os.path.supports_unicode_filenames

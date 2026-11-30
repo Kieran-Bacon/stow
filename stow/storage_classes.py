@@ -1,10 +1,8 @@
-import abc
 import enum
-from typing import (Optional, Union)
-from typing_extensions import Self
+from typing import Optional, Self, Union
+
 
 class StorageClassInterface(enum.Enum):
-
     @classmethod
     def toGeneric(cls, value: Self) -> "StorageClass":
         raise NotImplementedError()
@@ -21,6 +19,7 @@ class StorageClassInterface(enum.Enum):
             return sclass
         else:
             return cls.fromGeneric(sclass.toGeneric(sclass))
+
 
 class StorageClass(StorageClassInterface):
     ARCHIVE = enum.auto()

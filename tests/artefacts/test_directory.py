@@ -1,13 +1,14 @@
+import os
+import pickle
+import shutil
+import tempfile
+import time
 import unittest
+
 import pytest
 
-import os
-import time
-import tempfile
-import shutil
-import pickle
-
 import stow
+
 
 class Test_Directories(unittest.TestCase):
 
@@ -24,7 +25,7 @@ class Test_Directories(unittest.TestCase):
         with open(self.filepath, 'w') as handle:
             handle.write(self.filetext)
 
-        self.manager = stow.connect(manager='FS', path=self.directory)
+        self.manager = stow.connect(manager_name='FS', path=self.directory)
 
     def tearDown(self):
         shutil.rmtree(self.directory)
@@ -54,7 +55,6 @@ class Test_Directories(unittest.TestCase):
 
             file = stow.touch(filepath)
 
-            modifiedTime = file.modifiedTime
 
             time.sleep(0.1)
             file.content(b"file content")
@@ -186,4 +186,3 @@ class Test_Directories(unittest.TestCase):
 
         with pytest.raises(stow.exceptions.ArtefactNoLongerExists):
             directory.ls()
-
