@@ -25,6 +25,8 @@
 - `click` and `click-option-group` are now required dependencies, so the `stow` command works on a plain install.
   The `cli` extra is gone.
 - `stow.__version__` is read from the installed package metadata (it previously reported 1.3.0).
+- The PyPI project description is now `README.md`, a short overview linking to the documentation, and the license
+  is declared with an SPDX expression (`Apache-2.0`).
 
 ### Removed
 

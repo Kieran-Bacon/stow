@@ -132,7 +132,7 @@ class Manager(AbstractManager):
         return identifier
 
     @classmethod
-    def connect(cls, manager_name: str, **kwargs) -> Self:
+    def connect(cls, manager_name: str, **kwargs: typing.Any) -> Self:
         """Find and connect to a `Manager` using its name (entrypoint name) and return an instance of that `Manager`
         initialised with the kwargs provided. A path can be provided as the location on the manager for a sub manager to be
         created which will be returned instead.
@@ -542,7 +542,7 @@ class Manager(AbstractManager):
         return os.path.expanduser(path)
 
     @staticmethod
-    def expandvars(path: str):
+    def expandvars(path: str) -> str:
         """Return the argument with environment variables expanded. Substrings of the form $name or ${name} are
         replaced by the value of environment variable name. Malformed variable names and references to non-existing
         variables are left unchanged.
@@ -849,7 +849,7 @@ class Manager(AbstractManager):
 
     # @classmethod
     def join(
-        self, *paths: ArtefactOrPathLike, separator=None, joinAbsolutes: bool = False
+        self, *paths: ArtefactOrPathLike, separator: str | None = None, joinAbsolutes: bool = False
     ) -> str:
         """Join one or more path components intelligently. The return value is the concatenation of path and any
         members of *paths with exactly one directory separator following each non-empty part except the last,
@@ -1059,7 +1059,7 @@ class Manager(AbstractManager):
         self,
         artefact: File | str,
         algorithm: HashingAlgorithm = HashingAlgorithm.MD5,
-    ):
+    ) -> str:
         """Return the hex digest of a file's contents, computed by its manager where possible.
 
         Args:
@@ -2173,7 +2173,7 @@ class Manager(AbstractManager):
             )
 
     def open(
-        self, artefact: File | str, mode: str = "r", **kwargs
+        self, artefact: File | str, mode: str = "r", **kwargs: typing.Any
     ) -> typing.IO[typing.AnyStr]:
         """Open a file and create a stream to that file. Expose interface of `open`
 

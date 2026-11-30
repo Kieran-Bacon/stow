@@ -217,7 +217,7 @@ class File(Artefact):
 
     def __init__(
         self,
-        manager,
+        manager: ManagerInterface,
         path: str,
         size: int,
         modifiedTime: datetime.datetime,
@@ -494,7 +494,7 @@ class Directory(Artefact):
         # Return the path
         return self._manager.relpath(path, self.path, separator=separator)
 
-    def open(self, path: str, mode: str = "r", **kwargs) -> typing.IO[typing.AnyStr]:
+    def open(self, path: str, mode: str = "r", **kwargs: typing.Any) -> typing.IO[typing.AnyStr]:
         """Open a file and create a stream to that file. Expose interface of `open`
 
         Args:
