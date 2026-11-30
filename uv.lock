@@ -1540,7 +1540,7 @@ wheels = [
 
 [[package]]
 name = "stow"
-version = "1.4.2"
+version = "2.0.0"
 source = { editable = "." }
 default-groups = ["docs", "test"]
 dependencies = [
